@@ -188,3 +188,51 @@ public enum AssistantModeCatalog {
         return blocks.joined(separator: "\n\n")
     }
 }
+
+extension AssistantModeCatalog {
+    /// The mode menu's groups, separated, in the reference's order
+    /// (`editor-depth-observed.md` §1); Ycode's own modes (Documentation
+    /// Preview, Manual) follow in a last group.
+    public static let groups: [[String]] = [
+        ["Counterparts"],
+        ["Superclasses", "Subclasses", "Siblings", "Extensions", "Categories", "Protocols"],
+        ["User Interfaces"],
+        ["Includes", "Included By"],
+        ["Callers", "Callees"],
+        ["Test Classes", "Test Callers"],
+        ["Preprocess", "Assembly"],
+        ["Disassembly"],
+        ["Generated Interface"],
+        ["Documentation Preview", "Manual"],
+    ]
+
+    /// The modes whose rows are sub-menus (§1: "Counterparts ›", "Superclasses ›").
+    public static let submenuModes: Set<String> = ["Counterparts", "Superclasses"]
+
+    /// Every row's glyph (§1: every row has one). Ycode's choice of symbol
+    /// for each mode (OPEN: the reference's glyphs were described, not named).
+    public static func glyph(_ title: String) -> String {
+        switch title {
+        case "Counterparts": "arrow.left.arrow.right"
+        case "Superclasses": "arrow.up"
+        case "Subclasses": "arrow.down"
+        case "Siblings": "arrow.left.and.right"
+        case "Extensions": "puzzlepiece.extension"
+        case "Categories": "square.stack"
+        case "Protocols": "list.bullet.rectangle"
+        case "User Interfaces": "rectangle.on.rectangle"
+        case "Includes": "arrow.down.doc"
+        case "Included By": "arrow.up.doc"
+        case "Callers": "arrow.uturn.left"
+        case "Callees": "arrow.uturn.right"
+        case "Test Classes": "checkmark.diamond"
+        case "Test Callers": "checkmark.diamond.fill"
+        case "Preprocess": "doc.text.magnifyingglass"
+        case "Assembly": "cpu"
+        case "Disassembly": "memorychip"
+        case "Generated Interface": "doc.plaintext"
+        case "Documentation Preview": "book"
+        default: "hand.point.up"
+        }
+    }
+}

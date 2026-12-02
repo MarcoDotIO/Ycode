@@ -122,7 +122,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             wc.open(path: src.appendingPathComponent("main.swift").path, line: 3)
             wc.editor.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification))
             #expect(wc.debugArea.positionLabel.stringValue.hasPrefix("Line: 3"))
-            #expect(wc.editor.jumpBarSymbol == "greet")
+            #expect(wc.editor.jumpBarSymbol == "greet()")   // P-075: with its argument labels
             wc.open(path: src.appendingPathComponent("main.swift").path, line: 7)
             wc.editor.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification))
             #expect(wc.editor.jumpBarSymbol == "No Selection")

@@ -36,7 +36,7 @@ import YcodeProject
         wc.saveDocument(nil)
         #expect(wc.window?.title == "Tour \u{2014} ContentView.swift")
         // Switching tabs follows the focused editor.
-        wc.newTab(nil)
+        wc.newEditorTab()
         #expect(wc.window?.title == "Tour \u{2014} Tour.xcodeproj")
         wc.selectPreviousTab(nil)
         #expect(wc.window?.title == "Tour \u{2014} ContentView.swift")
@@ -153,7 +153,7 @@ import YcodeProject
         // new tab (Settings ▸ Navigation, pass 5 §9.2).
         wc.open(path: dir.appendingPathComponent("Sources/Chrome/Model.swift").path, line: nil)
         #expect(!e.showsNoDocument && e.scrollView.rulersVisible && e.textView.isEditable)
-        wc.newTab(nil)
+        wc.newEditorTab()
         #expect(wc.editor.emptyView != nil)
         let tabEmpty = try #require(wc.editor.emptyView)
         wc.window?.contentView?.layoutSubtreeIfNeeded()

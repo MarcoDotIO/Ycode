@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import YcodeIDECore
 import YcodeIDEShell
 
 /// The Linux panes' part of restoring the workspace window on reopen
@@ -62,3 +64,34 @@ enum PaneRestore {
         DispatchQueue.main.async { c.scroll(toTopLine: line) }
     }
 }
+
+#if os(Linux)
+/// The workspace window's frame on reopen (P-034, L-023): the model asks
+/// for the frame when it saves the layout, and a saved frame is put back
+/// once the window is up (OpenViews' `WindowControls`; on Wayland only the
+/// size: no client places its windows there).
+struct WindowFrameRestore: ViewModifier {
+    var model: WorkspaceShellModel
+    @Environment(\.windowControls) private var controls
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            let c = controls
+            model.restore.windowFrame = {
+                guard let f = c?.frame else { return nil }
+                return WorkspaceUserState.WindowFrame(x: f.origin.map { Double($0.x) }, y: f.origin.map { Double($0.y) },
+                                                      width: Double(f.size.width), height: Double(f.size.height))
+            }
+            guard let f = model.restore.pendingWindowFrame, f.width > 100, f.height > 100 else { return }
+            model.restore.pendingWindowFrame = nil
+            let origin = f.x.flatMap { x in f.y.map { CGPoint(x: x, y: $0) } }
+            c?.setFrame(origin: origin, size: CGSize(width: f.width, height: f.height))
+        }
+    }
+}
+#else
+struct WindowFrameRestore: ViewModifier {
+    var model: WorkspaceShellModel
+    func body(content: Content) -> some View { content }
+}
+#endif

@@ -17,6 +17,8 @@ public final class EditorAreaController: NSViewController {
         /// Pinned tabs are not replaced: opening a file adds a tab
         /// (reference-ui-2.md §8).
         public internal(set) var isPinned = false
+        /// Rename mode's tab (spec §5): the file it renames in (nil: an ordinary tab).
+        public internal(set) var renameFile: String?
         /// Each editor's lane, in `editors` order (non-decreasing from 0).
         /// The tab's split holds one item per lane; a lane of several
         /// editors stacks them across the other axis, so Editor Pane Below
@@ -57,7 +59,8 @@ public final class EditorAreaController: NSViewController {
     /// Called when the focused editor changes.
     public var onFocusChange: ((SourceEditorController) -> Void)?
 
-    private let tabBar = NSStackView()
+    /// The capsule tab bar (EditorTabBarView.swift, P-063).
+    let tabBar = EditorTabBarView()
     private var tabBarHeight: NSLayoutConstraint!
     private var contentUnderToolbar: NSLayoutConstraint!
     private var contentBelowTabs: NSLayoutConstraint!
@@ -84,8 +87,8 @@ public final class EditorAreaController: NSViewController {
     /// always shown with two or more).
     public var showsTabBar = false { didSet { reloadTabBar() } }
     public var isTabBarVisible: Bool { EditorTabPolicy.isBarVisible(shown: showsTabBar, tabCount: tabs.count) }
-    /// The tab under the mouse; only it shows the close "×".
-    public private(set) var hoveredTab: Int? { didSet { if hoveredTab != oldValue { updateCloseButtons() } } }
+    /// The tab under the mouse; it and the selected tab show their × and pin.
+    public var hoveredTab: Int? { tabBar.hovered }
     /// Called when a tab's close button is clicked (the window saves and closes it).
     public var onCloseTabRequest: ((Int) -> Void)?
     /// Group path for a tab's tooltip ("Obs › Sources › ObsKit").
@@ -102,9 +105,7 @@ public final class EditorAreaController: NSViewController {
 
     public override func loadView() {
         let root = NSView()
-        tabBar.orientation = .horizontal
-        tabBar.spacing = 0
-        tabBar.distribution = .fillEqually
+        configureTabBar()   // EditorAreaController+Tabs.swift
         for v in [tabBar, content] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
@@ -257,76 +258,16 @@ public final class EditorAreaController: NSViewController {
     /// the reference's tabs read ("Shapes.swift", P-062); an editor
     /// showing another editor's file (project, asset catalog) takes that
     /// file's name.
-    public var tabTitles: [String] {
-        tabs.map { t in
-            let e = t.focusedEditor
-            if let u = e.fileURL ?? e.auxiliaryFile { return u.lastPathComponent }
-            return e.pathComponents.last?.0 ?? "Untitled"
-        }
-    }
+    public var tabTitles: [String] { tabs.map { descriptor(of: $0).title } }   // +Tabs.swift
 
     public func reloadTabBar() {
         guard isViewLoaded else { return }
-        tabBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        tabBarHeight.constant = isTabBarVisible ? 26 : 0
+        tabBarHeight.constant = isTabBarVisible ? CGFloat(EditorTabBarStyle.barHeight) : 0
         contentUnderToolbar.isActive = !isTabBarVisible
         contentBelowTabs.isActive = isTabBarVisible
+        tabBar.isHidden = !isTabBarVisible
         guard isTabBarVisible else { return }
-        for (i, title) in tabTitles.enumerated() {
-            let b = NSButton(title: title, target: self, action: #selector(tabClicked(_:)))
-            b.tag = i
-            b.bezelStyle = .smallSquare
-            b.state = i == selectedTab ? .on : .off
-            b.setButtonType(.pushOnPushOff)
-            b.font = .systemFont(ofSize: 11)
-            if let u = tabs[i].focusedEditor.fileURL {
-                b.image = NSWorkspace.shared.icon(forFile: u.path)
-                b.image?.size = NSSize(width: 14, height: 14)
-                b.imagePosition = .imageLeading
-                b.toolTip = EditorTabPolicy.toolTip(for: u, groupPath: groupPath?(u))
-            }
-            if tabs[i].isPinned {
-                let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")!)
-                pin.translatesAutoresizingMaskIntoConstraints = false
-                b.addSubview(pin)
-                NSLayoutConstraint.activate([pin.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -6), pin.centerYAnchor.constraint(equalTo: b.centerYAnchor)])
-            }
-            // P-198: an 18-point × with a round hover bezel that fades out (ControlStateAppKit.swift).
-            let close = TabCloseButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close Tab")!, target: self, action: #selector(closeClicked(_:)))
-            close.tag = i
-            close.isBordered = false
-            close.identifier = NSUserInterfaceItemIdentifier("tab-close")
-            close.translatesAutoresizingMaskIntoConstraints = false
-            b.addSubview(close)
-            let side = CGFloat(EditorTabStates.closeButtonSize)
-            NSLayoutConstraint.activate([close.centerXAnchor.constraint(equalTo: b.leadingAnchor, constant: 12), close.centerYAnchor.constraint(equalTo: b.centerYAnchor),
-                                         close.widthAnchor.constraint(equalToConstant: side), close.heightAnchor.constraint(equalToConstant: side)])
-            b.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: ["tab": i]))
-            tabBar.addArrangedSubview(b)
-        }
-        updateCloseButtons()
-    }
-
-    /// The close buttons of the tab bar, by tab.
-    public var closeButtons: [NSButton] {
-        tabBar.arrangedSubviews.compactMap { $0.subviews.first { $0.identifier?.rawValue == "tab-close" } as? NSButton }
-    }
-
-    func updateCloseButtons() {
-        for (i, c) in closeButtons.enumerated() { c.isHidden = !EditorTabPolicy.showsCloseButton(tab: i, hovered: hoveredTab) }
-    }
-
-    /// Sets the hovered tab (the tracking areas call this; tests may too).
-    public func hover(_ i: Int?) { hoveredTab = i }
-
-    public override func mouseEntered(with event: NSEvent) { hover(event.trackingArea?.userInfo?["tab"] as? Int) }
-    public override func mouseExited(with event: NSEvent) {
-        if let i = event.trackingArea?.userInfo?["tab"] as? Int, i == hoveredTab { hover(nil) }
-    }
-
-    @objc private func tabClicked(_ b: NSButton) { selectTab(b.tag) }
-    @objc private func closeClicked(_ b: NSButton) {
-        if let onCloseTabRequest { onCloseTabRequest(b.tag) } else { closeTab(at: b.tag) }
+        tabBar.reload(tabItems, selected: selectedTab)   // +Tabs.swift
     }
 
     // MARK: Tabs
@@ -366,9 +307,10 @@ public final class EditorAreaController: NSViewController {
     public func closeTab(at i: Int) -> Bool {
         guard tabs.count > 1, tabs.indices.contains(i) else { return false }
         for e in tabs[i].editors { try? e.save() }
+        if isTabBarVisible { tabBar.beginClose(at: i) }   // the collapse (P-063)
         selectedTab = EditorTabPolicy.selectionAfterClosing(i, selected: selectedTab, count: tabs.count)
         tabs.remove(at: i)
-        hoveredTab = nil
+        tabBar.hover(nil)
         showSelected()
         onFocusChange?(focusedEditor)
         return true

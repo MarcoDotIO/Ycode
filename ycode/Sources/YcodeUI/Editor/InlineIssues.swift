@@ -86,72 +86,106 @@ public enum InlineIssueLayout {
 }
 
 extension SourceTextView {
-    /// Draws the annotations of the lines that intersect `rect`.
+    /// Draws the annotations of the lines that intersect `rect` (P-072): the
+    /// line tinted from the number column (the gutter draws that part) to
+    /// the text's end; a warning's straight underline, an error's dotted
+    /// one; the message right-aligned at the text's end in a brighter band
+    /// that starts with the severity's filled icon tile.
     func drawIssueAnnotations(in rect: NSRect) {
         guard showsIssues else { return }
         let ns = string as NSString
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let end = owner?.textContainerEnd ?? bounds.width
         for (line, list) in issues {
             guard let first = InlineIssueLayout.primary(list), let r = lineRect(line), r.intersects(rect) else { continue }
+            let error = first.severity == .error
             let color = InlineIssueLayout.color(first.severity, stale: issuesStale)
             // Issue presentation ▸ Show Minimized: the icon alone, at the line's right end.
             if displayState.minimizedIssues {
                 let size: CGFloat = 12
                 if let img = NSImage(systemSymbolName: InlineIssueLayout.symbolName(first.severity), accessibilityDescription: first.severity.rawValue) {
                     let tinted = img.withSymbolConfiguration(.init(paletteColors: [color])) ?? img
-                    tinted.draw(in: NSRect(x: r.maxX - size - 8, y: r.midY - size / 2, width: size, height: size))
+                    tinted.draw(in: NSRect(x: end - size - 8, y: r.midY - size / 2, width: size, height: size))
                 }
                 continue
             }
-            color.withAlphaComponent(issuesStale ? 0.08 : 0.12).setFill()
-            r.fill()
+            let row = NSRect(x: 0, y: r.minY, width: end, height: Theme.lineHeight)
+            InlineIssueLayout.tint(first.severity, stale: issuesStale, dark: dark).setFill()
+            row.fill()
 
             // The underline under the offending range.
             if let lr = lineIndex.range(ofLine: line),
                let u = InlineIssueLayout.underlineRange(column: first.location?.column ?? 0, lineRange: lr, in: ns) {
-                color.setStroke()
+                color.setFill()
+                let t = CGFloat(EditorAnnotationLook.underlineThickness)
                 for seg in segmentRects(u) {
-                    let p = NSBezierPath()
-                    p.lineWidth = 1
-                    // A small wave, own drawing.
-                    var x = seg.minX
-                    let y = seg.maxY - 1.5
-                    p.move(to: NSPoint(x: x, y: y))
-                    var up = true
-                    while x < seg.maxX {
-                        x = min(x + 2, seg.maxX)
-                        p.line(to: NSPoint(x: x, y: up ? y - 1.5 : y))
-                        up.toggle()
+                    let y = seg.maxY - 2
+                    switch EditorAnnotationLook.underline(error: error) {
+                    case .straight:
+                        NSRect(x: seg.minX, y: y, width: seg.width, height: t).fill()
+                    case .dotted:
+                        var x = seg.minX
+                        let dot = CGFloat(EditorAnnotationLook.dotLength), gap = CGFloat(EditorAnnotationLook.dotGap)
+                        while x < seg.maxX {
+                            NSRect(x: x, y: y, width: min(dot, seg.maxX - x), height: t).fill()
+                            x += dot + gap
+                        }
                     }
-                    p.stroke()
                 }
             }
 
-            // Icon + message at the right end, truncated with "…".
-            let font = NSFont.systemFont(ofSize: 11)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: issuesStale ? NSColor.secondaryLabelColor : NSColor.labelColor]
+            // The band: tile, message, right-aligned at the text's end.
+            let font = NSFont.systemFont(ofSize: CGFloat(EditorAnnotationLook.messageFontSize))
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: issuesStale ? NSColor.secondaryLabelColor : Theme.textColor]
             let textEnd = lineIndex.range(ofLine: line).flatMap { lr -> CGFloat? in
                 var e = NSMaxRange(lr)
                 while e > lr.location, [10, 13].contains(ns.character(at: e - 1)) { e -= 1 }
                 return segmentRects(NSRange(location: max(lr.location, e - 1), length: e > lr.location ? 1 : 0)).first?.maxX
             } ?? r.minX
-            let iconSize: CGFloat = 12, pad: CGFloat = 6
-            let minX = textEnd + 16
-            let available = r.maxX - minX - iconSize - pad * 3
-            let msg = InlineIssueLayout.truncate(first.message, toWidth: max(0, min(available, 600))) {
+            let tile = CGFloat(EditorAnnotationLook.tileSize), pad = CGFloat(EditorAnnotationLook.bandPadding)
+            let gap = CGFloat(EditorAnnotationLook.bandGap)
+            let bandEnd = end - CGFloat(EditorAnnotationLook.bandTrailing)
+            let available = bandEnd - (textEnd + 16) - tile - gap - pad * 2
+            let msg = InlineIssueLayout.truncate(first.message, toWidth: max(0, available)) {
                 ($0 as NSString).size(withAttributes: attrs).width
             }
-            let textW = (msg as NSString).size(withAttributes: attrs).width
-            let boxW = iconSize + pad * 3 + textW
-            let box = NSRect(x: max(minX, r.maxX - boxW - 4), y: r.minY, width: boxW, height: r.height)
-            guard box.width > iconSize else { continue }
-            color.withAlphaComponent(issuesStale ? 0.18 : 0.28).setFill()
-            NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+            let size = (msg as NSString).size(withAttributes: attrs)
+            let boxW = pad + tile + (msg.isEmpty ? 0 : gap + size.width) + pad
+            let box = NSRect(x: max(textEnd + 16, bandEnd - boxW), y: r.minY, width: boxW, height: Theme.lineHeight)
+            guard box.maxX <= bandEnd + 0.5 else { continue }
+            InlineIssueLayout.band(first.severity, stale: issuesStale, dark: dark).setFill()
+            box.fill()
+            let tileRect = NSRect(x: box.minX + pad, y: box.midY - tile / 2, width: tile, height: tile)
+            let corner = CGFloat(EditorAnnotationLook.tileCorner)
+            InlineIssueLayout.tile(first.severity, stale: issuesStale, dark: dark).setFill()
+            NSBezierPath(roundedRect: tileRect, xRadius: corner, yRadius: corner).fill()
             if let img = NSImage(systemSymbolName: InlineIssueLayout.symbolName(first.severity), accessibilityDescription: first.severity.rawValue) {
                 let tinted = img.withSymbolConfiguration(.init(paletteColors: [color])) ?? img
-                tinted.draw(in: NSRect(x: box.minX + pad, y: box.midY - iconSize / 2, width: iconSize, height: iconSize))
+                tinted.draw(in: tileRect.insetBy(dx: 2, dy: 2))
             }
-            let size = (msg as NSString).size(withAttributes: attrs)
-            (msg as NSString).draw(at: NSPoint(x: box.minX + pad * 2 + iconSize, y: box.midY - size.height / 2), withAttributes: attrs)
+            if !msg.isEmpty {
+                (msg as NSString).draw(at: NSPoint(x: tileRect.maxX + gap, y: box.midY - size.height / 2), withAttributes: attrs)
+            }
         }
+    }
+}
+
+extension InlineIssueLayout {
+    @MainActor static func tint(_ s: Diagnostic.Severity, stale: Bool, dark: Bool) -> NSColor {
+        if stale { return NSColor.systemGray.withAlphaComponent(0.10) }
+        if s == .note || s == .remark { return NSColor.systemBlue.withAlphaComponent(0.12) }
+        return NSColor(editorHex: EditorAnnotationLook.tint(error: s == .error, dark: dark))
+    }
+
+    @MainActor static func band(_ s: Diagnostic.Severity, stale: Bool, dark: Bool) -> NSColor {
+        if stale { return NSColor.systemGray.withAlphaComponent(0.18) }
+        if s == .note || s == .remark { return NSColor.systemBlue.withAlphaComponent(0.2) }
+        return NSColor(editorHex: EditorAnnotationLook.band(error: s == .error, dark: dark))
+    }
+
+    @MainActor static func tile(_ s: Diagnostic.Severity, stale: Bool, dark: Bool) -> NSColor {
+        if stale { return NSColor.systemGray.withAlphaComponent(0.3) }
+        if s == .note || s == .remark { return NSColor.systemBlue.withAlphaComponent(0.32) }
+        return NSColor(editorHex: EditorAnnotationLook.tile(error: s == .error, dark: dark))
     }
 }

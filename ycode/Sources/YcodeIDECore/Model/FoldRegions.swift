@@ -1,7 +1,9 @@
 import Foundation
 
 /// A foldable block. A brace region is a `{ … }` pair spanning at least
-/// three lines; folding hides the lines strictly between the brace lines.
+/// three lines; folding hides the lines after the opening brace's line,
+/// the closing brace's line too: the closing brace is drawn on the fold
+/// line, `{ ••• }` (`parity-inventory.md` P-057, `EditorFolding`).
 /// A comment region is a multi-line block comment or a run of three or
 /// more `//` lines; folding hides every line after its first. See
 /// `specs/ide/source-editor.md` §Code folding and `reference-ui-5.md` §6.4.
@@ -22,9 +24,7 @@ public struct FoldRegion: Equatable, Hashable, Sendable {
         self.kind = kind
     }
 
-    public var hiddenLines: ClosedRange<Int> {
-        kind == .comment ? (startLine + 1)...endLine : (startLine + 1)...(endLine - 1)
-    }
+    public var hiddenLines: ClosedRange<Int> { (startLine + 1)...max(startLine + 1, endLine) }
     public func contains(line: Int) -> Bool { line >= startLine && line <= endLine }
 }
 

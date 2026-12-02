@@ -31,7 +31,7 @@ public enum ShellCommand: String, CaseIterable, Sendable {
     case toggleNavigateToSourceOnPause, toggleAlwaysShowDisassembly, viewMemory
     // Language features (WorkspaceShellModel+Language.swift)
     case jumpToDefinition, jumpToOriginalSource, renameSymbol, showQuickHelp, findSelectedSymbol, showCallHierarchy
-    case showSymbolNavigator, showFileInspector, showQuickHelpInspector
+    case showBookmarkNavigator, showFileInspector, showQuickHelpInspector
     // Window
     case welcome, downloads, organizer
     // Ycode, Help, Integrate
@@ -57,6 +57,8 @@ public enum ShellCommand: String, CaseIterable, Sendable {
     case splitEditor, splitEditorBelow
     // File ▸ Open Quickly… (ShellOpenQuicklyModel.swift)
     case openQuickly
+    // Editor ▸ Code Folding (EditorFoldingCommands.swift, B6-TEXT, P-060)
+    case fold, unfold, unfoldAll, foldMethodsAndFunctions, unfoldMethodsAndFunctions, foldCommentBlocks, unfoldCommentBlocks
 
     /// The `CommandTable` action (and tag) of the command.
     public var action: (selector: String, tag: Int) {
@@ -137,7 +139,7 @@ public enum ShellCommand: String, CaseIterable, Sendable {
         case .showQuickHelp: ("showQuickHelpForSelection:", 0)
         case .findSelectedSymbol: ("findSelectedSymbol:", 0)
         case .showCallHierarchy: ("showCallHierarchy:", 0)
-        case .showSymbolNavigator: ("showNavigator:", ShellNavigator.symbols.selectorIndex)
+        case .showBookmarkNavigator: ("showNavigator:", ShellNavigator.bookmarks.selectorIndex)
         case .showFileInspector: ("showInspector:", 0)
         case .showQuickHelpInspector: ("showInspector:", 2)
         case .toggleCanvas: ("toggleCanvas:", 0)
@@ -147,6 +149,8 @@ public enum ShellCommand: String, CaseIterable, Sendable {
         case .splitEditor: ("splitEditor:", 0)
         case .splitEditorBelow: ("splitEditorBelow:", 0)
         case .openQuickly: ("openQuickly:", 0)
+        case .fold, .unfold, .unfoldAll, .foldMethodsAndFunctions, .unfoldMethodsAndFunctions, .foldCommentBlocks, .unfoldCommentBlocks:
+            (rawValue + ":", 0)
         default: (Self.integrateSelectors[self] ?? Self.assistantActions[self]?.selector ?? "", 0)
         }
     }
@@ -177,9 +181,10 @@ public enum ShellCommand: String, CaseIterable, Sendable {
         case .renameSymbol: "Editor"
         case .showQuickHelp: "Help"
         case .findSelectedSymbol, .showCallHierarchy: "Find"
-        case .showSymbolNavigator, .showFileInspector, .showQuickHelpInspector: "View"
+        case .showBookmarkNavigator, .showFileInspector, .showQuickHelpInspector: "View"
         case .toggleCanvas, .canvasLayoutAutomatic, .canvasLayoutRight, .canvasLayoutBottom: "Editor"
         case .splitEditor, .splitEditorBelow, .openQuickly: "File"
+        case .fold, .unfold, .unfoldAll, .foldMethodsAndFunctions, .unfoldMethodsAndFunctions, .foldCommentBlocks, .unfoldCommentBlocks: "Editor"
         default: Self.assistantActions[self]?.menu ?? "Integrate"
         }
     }
@@ -195,6 +200,9 @@ public enum ShellCommand: String, CaseIterable, Sendable {
         .scmResolveConflicts: "scmResolveConflicts:", .scmContinueIntegration: "scmContinueIntegration:",
         .scmAbortIntegration: "scmAbortIntegration:", .scmMerge: "scmMerge:",
     ]
+
+    /// Whether the command is one of Editor ▸ Code Folding's items.
+    public var isFolding: Bool { EditorFoldingCommands.selectors.contains(action.selector) }
 
     /// Whether the command is one of Integrate's source-control items.
     public var isSourceControl: Bool { Self.integrateSelectors[self] != nil }
@@ -222,7 +230,7 @@ public enum ShellCommand: String, CaseIterable, Sendable {
     public var shortcut: ShellShortcut? { menuCommand.flatMap(ShellShortcut.init(command:)) }
 
     /// Every command of the core's menu bar, flattened.
-    static let table: [MenuCommand] = {
+    public static let table: [MenuCommand] = {
         var out: [MenuCommand] = []
         func walk(_ items: [MenuItemSpec]) {
             for i in items {
@@ -262,10 +270,12 @@ public struct ShellShortcut: Equatable, Hashable, Sendable {
 }
 
 /// The navigators L1 offers, in selector-bar order; each keeps its index
-/// in the full bar (⌘1 Project, ⌘2 Source Control, ⌘3 Symbols, ⌘4 Find,
-/// ⌘5 Issues, ⌘6 Tests, ⌘7 Debug, ⌘8 Breakpoints, ⌘9 Reports).
+/// in the full bar (⌘1 Project, ⌘2 Source Control, ⌘3 Bookmarks, ⌘4 Find,
+/// ⌘5 Issues, ⌘6 Tests, ⌘7 Debug, ⌘8 Breakpoints, ⌘9 Reports): the macOS
+/// IDE's nine (owner decision 13, 2026-11-30: ⌘3 is the Bookmark navigator
+/// on both IDEs; symbol search is Open Quickly's).
 public enum ShellNavigator: String, CaseIterable, Sendable, Identifiable {
-    case project, sourceControl, symbols, find, issues, tests, debug, breakpoints, reports
+    case project, sourceControl, bookmarks, find, issues, tests, debug, breakpoints, reports
 
     public var id: String { rawValue }
 
@@ -273,7 +283,7 @@ public enum ShellNavigator: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .project: 0
         case .sourceControl: 1
-        case .symbols: 2
+        case .bookmarks: 2
         case .find: 3
         case .issues: 4
         case .tests: 5
@@ -283,40 +293,29 @@ public enum ShellNavigator: String, CaseIterable, Sendable, Identifiable {
         }
     }
 
-    /// The core's name at the index; the Symbol navigator takes the third
-    /// place on Linux (SymbolNavigatorModel.swift).
-    public var title: String { self == .symbols ? "Symbols" : CommandTable.navigators[selectorIndex] }
+    /// The core's name at the index ("Bookmarks").
+    public var title: String { CommandTable.navigators[selectorIndex] }
 
     public var symbolName: String {
         switch self {
         case .project: "folder"
         case .sourceControl: "arrow.triangle.branch"
-        // Ycode's own navigator: its own symbol (a declaration and its
-        // members), not the Bookmark navigator's.
-        case .symbols: "list.bullet.indent"
         case .find: "magnifyingglass"
         case .issues: "exclamationmark.triangle"
         case .tests: "checkmark.diamond"
         case .reports: "list.bullet.rectangle"
-        case .debug, .breakpoints: WorkspaceChrome.navigatorSymbols[selectorIndex]
+        case .bookmarks, .debug, .breakpoints: WorkspaceChrome.navigatorSymbols[selectorIndex]
         }
     }
 
-    /// The selector button's tooltip (`NavigatorBars.selectorToolTips`,
-    /// with the Symbol navigator's in the Bookmark navigator's place).
-    public var toolTip: String {
-        self == .symbols ? "Show the Symbol navigator" : NavigatorBars.selectorToolTips[selectorIndex]
-    }
+    /// The selector button's tooltip (`NavigatorBars.selectorToolTips`).
+    public var toolTip: String { NavigatorBars.selectorToolTips[selectorIndex] }
 
     /// The selector bar's buttons on Linux, in order: each place's symbol,
-    /// tooltip and accessibility title.
+    /// tooltip and accessibility title, as on macOS.
     public static var selectorButtons: [(symbol: String, toolTip: String, title: String)] {
         WorkspaceChrome.navigatorSymbols.indices.map { i in
-            guard let n = allCases.first(where: { $0.selectorIndex == i }) else {
-                return (WorkspaceChrome.navigatorSymbols[i], NavigatorBars.selectorToolTips[i], CommandTable.navigators[i])
-            }
-            return (n == .symbols ? n.symbolName : WorkspaceChrome.navigatorSymbols[i], n.toolTip,
-                    n == .symbols ? n.title : CommandTable.navigators[i])
+            (WorkspaceChrome.navigatorSymbols[i], NavigatorBars.selectorToolTips[i], CommandTable.navigators[i])
         }
     }
 
@@ -324,7 +323,7 @@ public enum ShellNavigator: String, CaseIterable, Sendable, Identifiable {
         switch self {
         case .project: .showProjectNavigator
         case .sourceControl: .showSourceControlNavigator
-        case .symbols: .showSymbolNavigator
+        case .bookmarks: .showBookmarkNavigator
         case .find: .showFindNavigator
         case .issues: .showIssueNavigator
         case .tests: .showTestNavigator

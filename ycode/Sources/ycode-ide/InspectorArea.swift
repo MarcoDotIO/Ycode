@@ -14,6 +14,10 @@ struct InspectorColumn: View {
     var showsToolbar = true
     /// The asset catalog editor's Attributes tab is chosen.
     @State private var assetTab = false
+    /// The Source Control tab is chosen (P-095, L-128: its own fourth tab
+    /// while the commit editor or a history is shown, as on macOS, not the
+    /// File tab's contents).
+    @State private var scmTab = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -24,15 +28,23 @@ struct InspectorColumn: View {
             // asked for from the editor); the asset catalog editor adds its
             // Attributes tab on top.
             let ibTab = ibModel?.inspectorTab
+            let scmShown = ibModel == nil && assetModel == nil && model.sourceControl.pane != nil
             let tab = ibTab.map { 3 + $0.rawValue }
-                ?? (assetTab && assetModel != nil ? AssetInspectorTab.index : model.languageFeatures.inspectorTab.rawValue)
+                ?? (assetTab && assetModel != nil ? AssetInspectorTab.index
+                    : scmTab && scmShown ? AssetInspectorTab.index : model.languageFeatures.inspectorTab.rawValue)
             // Interface Builder documents add Identity, Attributes, Size and
             // Connections (InterfaceBuilderInspectors.swift).
-            let extras = ibModel != nil ? IBInspectorTab.allCases.map(\.symbol) : assetModel != nil ? [AssetInspectorTab.symbol] : []
-            InspectorTabs(selected: tab, extras: extras) { i in
+            let extras = ibModel != nil ? IBInspectorTab.allCases.map(\.symbol) : assetModel != nil ? [AssetInspectorTab.symbol]
+                : scmShown ? [Self.sourceControlSymbol] : []
+            InspectorTabs(selected: tab, extras: extras, extraTitle: scmShown ? "Source Control" : nil) { i in
                 if let ib = ibModel {
                     ib.inspectorTab = IBInspectorTab(rawValue: i - 3)
                     if i < 3 { model.showInspector(ShellLanguageFeatures.InspectorTab(rawValue: i) ?? .file) }
+                    return
+                }
+                if scmShown {
+                    scmTab = i == AssetInspectorTab.index
+                    if !scmTab { model.showInspector(ShellLanguageFeatures.InspectorTab(rawValue: i) ?? .file) }
                     return
                 }
                 assetTab = i == AssetInspectorTab.index
@@ -48,7 +60,7 @@ struct InspectorColumn: View {
                     QuickHelpInspector(model: model)
                 } else if tab == 1 {
                     FileHistoryInspector(model: model)
-                } else if tab == 0, model.sourceControl.pane != nil {
+                } else if tab == AssetInspectorTab.index, scmShown {
                     SourceControlInspector(scm: model.sourceControl)
                 } else if tab != 0 {
                     centered("No Quick Help", c)
@@ -60,7 +72,7 @@ struct InspectorColumn: View {
                 } else {
                     // The contents scroll when taller than the area (an
                     // image's or a project file's sections).
-                    ScrollView { FileInspectorView(sections: model.fileInspector) }   // FileInspectorView.swift
+                    ScrollView { FileInspectorView(sections: model.fileInspector, model: model) }   // FileInspectorView.swift
                         .scrollIndicators(.hidden)
                 }
             }
@@ -69,8 +81,16 @@ struct InspectorColumn: View {
         .shellTarget("inspector")
         // The asset catalog editor adds its Attributes tab and shows it.
         .onChange(of: assetModel != nil) { _, on in assetTab = on }
-        .onAppear { if assetModel != nil { assetTab = true } }
+        // The commit editor or a history shows its tab, as macOS selects it.
+        .onChange(of: model.sourceControl.pane != nil) { _, on in scmTab = on }
+        .onAppear {
+            if assetModel != nil { assetTab = true }
+            if model.sourceControl.pane != nil { scmTab = true }
+        }
     }
+
+    /// The Source Control tab's glyph (the macOS inspector's).
+    static let sourceControlSymbol = "arrow.triangle.branch"
 
     var assetModel: AssetCatalogEditorModel? {
         if case .assetCatalog(let m)? = model.structuredEditor { return m }
@@ -99,6 +119,8 @@ struct InspectorTabs: View {
     /// Symbols of the tabs an editor adds (the asset catalog's Attributes
     /// inspector; Interface Builder's Identity, Attributes, Size, Connections).
     var extras: [String] = []
+    /// The one added tab's inspector name ("Source Control"; nil: Attributes).
+    var extraTitle: String?
     var select: (Int) -> Void
     @Environment(\.colorScheme) private var scheme
 
@@ -121,7 +143,7 @@ struct InspectorTabs: View {
                 }
                 .buttonStyle(.plain)
                 .help(pair.offset < 3 ? ["Show the File inspector", "Show the History inspector", "Show the Quick Help inspector"][pair.offset]
-                      : extras.count == 1 ? "Show the Attributes inspector" : "Show the \(IBInspectorTab(rawValue: pair.offset - 3)?.title ?? "") inspector")
+                      : extras.count == 1 ? "Show the \(extraTitle ?? "Attributes") inspector" : "Show the \(IBInspectorTab(rawValue: pair.offset - 3)?.title ?? "") inspector")
                 .shellTarget("inspector tab \(pair.offset)")
             }
         }

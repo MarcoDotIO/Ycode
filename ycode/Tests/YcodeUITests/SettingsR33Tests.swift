@@ -423,11 +423,11 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             let c = src.appendingPathComponent("C.swift").path
             wc.openFromNavigator(path: a, line: nil, modifiers: [])
             // New tabs: the Start Page by default, else the same document.
-            wc.newTab(nil)
+            wc.newEditorTab()
             #expect(wc.editorArea.tabs.count == 2 && wc.editor.fileURL == nil && wc.editor.emptyView != nil)
             wc.closeTab(nil)
             p.newEditorTabsOpenWith = .sameDocument
-            wc.newTab(nil)
+            wc.newEditorTab()
             #expect(wc.editor.fileURL?.path == a)
             wc.closeTab(nil)
             // New panes: the same document by default, else the Start Page.

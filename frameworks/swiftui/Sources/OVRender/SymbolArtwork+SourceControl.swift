@@ -55,6 +55,11 @@ extension SymbolArtwork {
             make("clock.arrow.circlepath", [s(rim), s(S.poly([(2.5, 9.5), (4.5, 12.5), (7, 10)])), s(S.poly([(12, 8), (12, 12.5), (15, 14)]))]),
             make("square.and.pencil", [s(S.poly([(11, 4), (4, 4), (4, 20), (20, 20), (20, 13)])),
                                        s(S.poly([(10, 14.5), (10.5, 11.5), (18.5, 3.5), (20.5, 5.5), (12.5, 13.5)], closed: true))]),
+            // B6-OPENVIEWS round 2: a pencil on its own (our drawing): the
+            // body at 45°, its point at the lower left, a line at the eraser.
+            make("pencil", [s(S.poly([(4, 20), (5, 15.5), (16.5, 4), (20, 7.5), (8.5, 19)], closed: true)),
+                            s(S.poly([(14, 6.5), (17.5, 10)]))]),
+            make("pencil.line", [s(S.poly([(4, 17), (5, 13), (15, 3), (18, 6), (8, 16)], closed: true)), s(S.poly([(3, 21), (21, 21)]))]),
             make("diamond", [s(diamond)]),
             make("diamond.fill", [f(diamond)]),
             make("xmark.diamond.fill", [f(diamond), .knockout(lines([[(9, 9), (15, 15)], [(15, 9), (9, 15)]]), width: 2)]),

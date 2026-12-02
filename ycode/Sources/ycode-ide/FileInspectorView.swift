@@ -17,8 +17,14 @@ import YcodeIDEShell
 /// - rules after Type (then 5), after Full Path and Line Endings (6 on each
 ///   side), and between sections (6 on each side);
 /// - multi-line values on a 14-point pitch.
+///
+/// With the workspace model the controls act (P-095): Name renames, the
+/// pop-ups open, Full Path's arrow shows the file in the file manager,
+/// Target Membership's rows select and its "+" and "−" edit the project,
+/// and the widths step.
 struct FileInspectorView: View {
     var sections: [InspectorSection]
+    var model: WorkspaceShellModel?
     @Environment(\.colorScheme) private var scheme
 
     static let headingHeight: CGFloat = 20
@@ -31,6 +37,11 @@ struct FileInspectorView: View {
     static let popUpPitch: CGFloat = 22
     static let linePitch: CGFloat = 14
     static let belowTabBar: CGFloat = 3
+    /// How far a long key may shrink to fit the 72-point column (the macOS
+    /// inspector's tightening goes to −0.8 points a letter, about this).
+    static let keyMinimumScale: CGFloat = 0.85
+    /// Full Path's arrow (the macOS "Show in Finder", the file manager here).
+    static let revealToolTip = OrganizerState.showInFilesTitle
     /// Where the value column starts, from the content's leading edge.
     static var valueX: CGFloat { CGFloat(WorkspaceChrome.inspectorKeyColumnWidth + WorkspaceChrome.inspectorKeyToValue) }
 
@@ -116,9 +127,11 @@ struct FileInspectorView: View {
     func key(_ s: String, _ c: ShellColors) -> some View {
         Text(verbatim: s).font(ShellFonts.small).tracking(ShellFonts.smallTracking).foregroundStyle(c.inspectorText)
             .lineLimit(1)
-            // A long key keeps its width and runs left of the column (the
-            // macOS inspector tightens it instead).
-            .fixedSize()
+            // A long key ("Alpha Channel") is tightened to fit the column,
+            // as the macOS inspector fits it (L-133), rather than running
+            // past it.
+            .allowsTightening(true)
+            .minimumScaleFactor(Self.keyMinimumScale)
             .frame(width: CGFloat(WorkspaceChrome.inspectorKeyColumnWidth), alignment: .trailing)
     }
 
@@ -129,18 +142,18 @@ struct FileInspectorView: View {
             // One line, centred in the row's pitch.
             HStack(alignment: .center, spacing: 0) {
                 key(r.key, c)
-                value(r.value, c).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                value(r.value, c, key: r.key).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: pitch(of: r.value))
         case .steppers:
             // The key centred on the value, its stepper and its title.
             HStack(alignment: .center, spacing: CGFloat(WorkspaceChrome.inspectorKeyToValue)) {
                 key(r.key, c)
-                value(r.value, c).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                value(r.value, c, key: r.key).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
         case .tags, .button, .membership:
             // Across the content.
-            value(r.value, c).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            value(r.value, c, key: r.key).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         case .text(let s) where r.key.isEmpty:
             // A note under the controls (EditorConfig's), 150 wide.
             HStack(spacing: CGFloat(WorkspaceChrome.inspectorKeyToValue)) {
@@ -150,13 +163,13 @@ struct FileInspectorView: View {
         case .text:
             HStack(alignment: .firstTextBaseline, spacing: CGFloat(WorkspaceChrome.inspectorKeyToValue)) {
                 key(r.key, c)
-                value(r.value, c).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                value(r.value, c, key: r.key).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, inset)
         default:
             HStack(alignment: .firstTextBaseline, spacing: CGFloat(WorkspaceChrome.inspectorKeyToValue)) {
                 key(r.key, c)
-                value(r.value, c).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                value(r.value, c, key: r.key).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -176,33 +189,58 @@ struct FileInspectorView: View {
     }
 
     @ViewBuilder
-    func value(_ v: InspectorRow.Value, _ c: ShellColors) -> some View {
+    func value(_ v: InspectorRow.Value, _ c: ShellColors, key: String = "") -> some View {
         switch v {
         case .field(let s):
             // The field's box starts 2 before the value column (its text 6
-            // inside); filled, no border.
-            Text(verbatim: s).font(ShellFonts.small).tracking(ShellFonts.smallTracking).foregroundStyle(c.inspectorText).lineLimit(1)
+            // inside); filled, no border. Return renames the file.
+            Group {
+                if let model {
+                    InspectorNameField(model: model, name: s)
+                } else {
+                    Text(verbatim: s).font(ShellFonts.small).tracking(ShellFonts.smallTracking).foregroundStyle(c.inspectorText).lineLimit(1)
+                }
+            }
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22, alignment: .leading)
                 .background { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(c.inspectorFieldFill) }
                 .padding(.leading, CGFloat(WorkspaceChrome.inspectorKeyToValue) - 2)
         case .popUp(let s, let button, let enabled, let dimmed):
+            let shown = model?.inspectorPopUpTitle(key, title: s) ?? s
             HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    Text(verbatim: s).font(ShellFonts.small).tracking(ShellFonts.smallTracking)
-                        .foregroundStyle(dimmed || !enabled ? c.inspectorDimmed : c.inspectorText)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(enabled ? c.inspectorText : c.inspectorDimmed)
+                Menu {
+                    if let model {
+                        ForEach(Array(model.inspectorPopUpItems(key, title: s).enumerated()), id: \.offset) { pair in
+                            Button(pair.element) { model.chooseInspectorPopUp(key, title: s, index: pair.offset) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text(verbatim: shown).font(ShellFonts.small).tracking(ShellFonts.smallTracking)
+                            .foregroundStyle((dimmed && shown == s) || !enabled ? c.inspectorDimmed : c.inspectorText)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(enabled ? c.inspectorText : c.inspectorDimmed)
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 5)
+                    .frame(height: 16)
+                    .background { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(c.inspectorPopUpFill) }
                 }
-                .padding(.leading, 8)
-                .padding(.trailing, 5)
-                .frame(height: 16)
-                .background { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(c.inspectorPopUpFill) }
+                .menuStyle(.borderlessButton)
+                .disabled(!enabled || model == nil)
+                .shellTarget("inspector popup \(key)")
                 if let button {
-                    Image(systemName: button).font(.system(size: 12)).foregroundStyle(c.inspectorText)
-                        .frame(width: 18)
+                    // The folder button (Choose location): the macOS panel
+                    // only shows the folder; here it opens it in the file manager.
+                    Button { model?.revealInspectedFile() } label: {
+                        Image(systemName: button).font(.system(size: 12)).foregroundStyle(c.inspectorText)
+                            .frame(width: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!enabled)
+                    .help("Choose location")
                 }
             }
         case .label(let s, let bold):
@@ -213,10 +251,16 @@ struct FileInspectorView: View {
                 // 140 points, the macOS label's preferred width.
                 wrapped(s, width: 140, c.inspectorText)
                 Spacer(minLength: 0)
-                Image(systemName: button).font(.system(size: 13)).foregroundStyle(c.inspectorDimmed)
-                    .frame(width: 15, height: 15)
-                    .padding(.trailing, 8)
-                    .offset(y: -3)
+                Button { model?.revealInspectedFile() } label: {
+                    Image(systemName: button).font(.system(size: 13)).foregroundStyle(c.inspectorDimmed)
+                        .frame(width: 15, height: 15)
+                }
+                .buttonStyle(.plain)
+                .help(Self.revealToolTip)
+                .accessibilityLabel(Self.revealToolTip)
+                .padding(.trailing, 8)
+                .offset(y: -3)
+                .shellTarget("inspector reveal")
             }
         case .text(let s):
             wrapped(s, width: 164, c.inspectorText)
@@ -237,8 +281,9 @@ struct FileInspectorView: View {
                                 .background { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(c.inspectorPopUpFill) }
                                 .padding(.top, 1.5)
                                 .accessibilityLabel(pair.element.title)
-                            StepperLook(enabled: enabled)
+                            StepperLook(enabled: enabled, step: { d in model?.setInspectorWidth(pair.element.title, pair.element.value + d) })
                                 .frame(width: CGFloat(W.stepperWidth), height: CGFloat(W.stepperHeight))
+                                .shellTarget("inspector stepper \(pair.element.title)")
                         }
                         Text(verbatim: pair.element.title).font(.system(size: CGFloat(W.labelSize))).foregroundStyle(c.secondaryLabel)
                             .frame(width: fieldWidth)
@@ -263,7 +308,7 @@ struct FileInspectorView: View {
                 // Inset from the content's edges (row 230), as on macOS.
                 .padding(.horizontal, CGFloat(ResourceInspectorRhythm.localizeInset))
         case .membership(let members):
-            MembershipBox(members: members)
+            MembershipBox(members: members, model: model)
         }
     }
 }
@@ -271,13 +316,19 @@ struct FileInspectorView: View {
 /// A small stepper's look: up and down arrows in a 13 × 20 rounded bezel.
 struct StepperLook: View {
     var enabled: Bool
+    /// A click on the upper half steps up (+1), on the lower half down (−1).
+    var step: ((Int) -> Void)?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let c = ShellColors(scheme)
         VStack(spacing: 2) {
             Image(systemName: "chevron.up").font(.system(size: 7, weight: .semibold))
+                .frame(maxWidth: .infinity).contentShape(Rectangle())
+                .onTapGesture { if enabled { step?(1) } }
             Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold))
+                .frame(maxWidth: .infinity).contentShape(Rectangle())
+                .onTapGesture { if enabled { step?(-1) } }
         }
         .foregroundStyle(enabled ? c.inspectorText : c.inspectorDimmed)
         .frame(width: 13, height: 20)
@@ -286,41 +337,120 @@ struct StepperLook: View {
 }
 
 /// Target Membership's box: a bordered table 110 tall, one row per target
-/// (the target's icon, its name and "Default" under it), and a 19-point
-/// footer under a line (`metrics.md` §12.4).
+/// that holds the file (the target's icon, its name and "Default" under
+/// it; a click selects it for "−"), and a 19-point footer under a line:
+/// "+" (the other targets), "−" and the pencil (disabled), as on macOS
+/// (`metrics.md` §12.4; reference-ui-6.md §6, I1).
 struct MembershipBox: View {
-    var members: [InspectorRow.Member]
+    /// The box (110), less its footer (19) and the line over it.
+    static let rowsHeight: CGFloat = 110 - 19 - 1
+    var members: [TargetMembership]
+    var model: WorkspaceShellModel?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let c = ShellColors(scheme)
+        let selected = model?.membershipSelection ?? []
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(members.enumerated()), id: \.offset) { pair in
+                ForEach(members.filter(\.isMember), id: \.targetID) { m in
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 3.6, style: .continuous).fill(c.accent).frame(width: 16, height: 16)
-                            .opacity(pair.element.isMember ? 1 : 0.35)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(verbatim: pair.element.name).font(ShellFonts.small).foregroundStyle(c.inspectorText).lineLimit(1)
-                            Text(verbatim: "Default").font(.system(size: 9)).foregroundStyle(c.secondaryLabel)
+                            Text(verbatim: m.name).font(ShellFonts.small).foregroundStyle(c.inspectorText).lineLimit(1)
+                            Text(verbatim: m.kind).font(.system(size: 9)).foregroundStyle(c.secondaryLabel)
                         }
+                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 2)
+                    .background { if selected.contains(m.targetID) { RoundedRectangle(cornerRadius: 4).fill(c.accent.opacity(0.25)) } }
+                    .contentShape(Rectangle())
+                    .onTapGesture { model?.toggleMembershipSelection(m.targetID) }
+                    .accessibilityLabel(m.name)
+                    .shellTarget("membership \(m.name)")
+                    .padding(.horizontal, 4)
                 }
             }
             .padding(.top, 4)
-            Spacer(minLength: 0)
+            // The rows from the top; the footer on the box's bottom edge.
+            .frame(maxWidth: .infinity, minHeight: Self.rowsHeight, maxHeight: Self.rowsHeight, alignment: .topLeading)
+            .clipped()
             Hairline(color: c.inspectorTableBorder)
-            HStack(spacing: 10) {
-                Image(systemName: "plus").font(.system(size: 10))
-                Image(systemName: "minus").font(.system(size: 10))
+            HStack(spacing: 2) {
+                Menu {
+                    if let model {
+                        ForEach(Array(model.addMembershipMenu.enumerated()), id: \.offset) { pair in
+                            Button(pair.element.title) { if let id = pair.element.targetID { model.addInspectedMembership(id) } }
+                                .disabled(!pair.element.enabled)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 10)).frame(width: 20)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(model == nil)
+                .help("Choose which targets include this file")
+                .shellTarget("membership add")
+                Rectangle().fill(c.inspectorTableBorder).frame(width: 1, height: 13)
+                Button { model?.removeSelectedMemberships() } label: {
+                    Image(systemName: "minus").font(.system(size: 10)).frame(width: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(!(model?.canRemoveSelectedMemberships ?? false))
+                .help("Remove this file from selected targets")
+                .shellTarget("membership remove")
+                Rectangle().fill(c.inspectorTableBorder).frame(width: 1, height: 13)
+                PencilGlyph(color: c.inspectorDimmed).frame(width: 20, height: 12)
+                    .help("Edit target membership options")
                 Spacer()
             }
             .foregroundStyle(c.inspectorText)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             .frame(height: 19)
         }
         .frame(maxWidth: .infinity, minHeight: 110, maxHeight: 110)
         .overlay { Rectangle().stroke(c.inspectorTableBorder, lineWidth: 1) }
+    }
+}
+
+/// The Name field: the file's name, editable; Return renames the file
+/// (an unchanged or empty name puts the old one back).
+struct InspectorNameField: View {
+    var model: WorkspaceShellModel
+    var name: String
+    @State private var text = ""
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let c = ShellColors(scheme)
+        TextField("", text: $text)
+            .textFieldStyle(.plain)
+            .font(ShellFonts.small)
+            .foregroundStyle(c.inspectorText)
+            .onAppear { text = name }
+            .onChange(of: name) { _, n in text = n }
+            .onSubmit { if !model.renameInspectedFile(to: text) { text = name } }
+            .accessibilityLabel("Name")
+            .shellTarget("inspector name")
+    }
+}
+
+/// A pencil (Target Membership's disabled edit button), drawn here until
+/// OpenViews' artwork has the symbol (a toolkit request to B6-OPENVIEWS).
+struct PencilGlyph: View {
+    var color: Color
+
+    var body: some View {
+        Path { p in
+            p.move(to: CGPoint(x: 3, y: 10))
+            p.addLine(to: CGPoint(x: 3.6, y: 7.6))
+            p.addLine(to: CGPoint(x: 9.2, y: 2))
+            p.addLine(to: CGPoint(x: 11, y: 3.8))
+            p.addLine(to: CGPoint(x: 5.4, y: 9.4))
+            p.closeSubpath()
+        }
+        .stroke(color, style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+        .frame(width: 14, height: 12)
     }
 }

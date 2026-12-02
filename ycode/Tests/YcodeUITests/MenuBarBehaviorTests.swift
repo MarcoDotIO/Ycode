@@ -75,7 +75,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             let closeWindow = try #require(file.items.first { $0.action == #selector(NSWindow.performClose(_:)) })
             #expect(!closeWindow.isHidden && file.item(withTitle: "Close Other Window Tabs")?.isHidden == false)
             #expect(file.items.first { $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == .command }?.title == "Close Window")
-            wc.newTab(nil)
+            wc.newEditorTab()
             MenuBarDelegate.shared.update(file, controller: wc)
             #expect(!closeWindow.isHidden)
             #expect(file.items.first { $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == .command }?.title == "Close Tab")
@@ -187,7 +187,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             #expect(tv.string.hasPrefix(" Greeter {"))
             tv.undoManager?.undo()
             // Close Other Tabs keeps the selected tab.
-            wc.newTab(nil)
+            wc.newEditorTab()
             wc.open(path: src.appendingPathComponent("More.swift").path, line: nil)
             #expect(wc.editorArea.tabs.count == 2)
             let other = NSMenuItem(title: "", action: #selector(WorkspaceWindowController.closeOtherTabs(_:)), keyEquivalent: "")

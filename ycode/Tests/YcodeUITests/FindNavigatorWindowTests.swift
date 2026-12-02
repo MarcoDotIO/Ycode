@@ -153,7 +153,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             #expect(wc.editor.fileURL?.path == main && wc.editor.textView.selectedRange() == NSRange(location: 18, length: 3))
 
             // Scopes: open files (two tabs), a custom scope from the editor, current results.
-            wc.newTab(nil)
+            wc.newEditorTab()
             wc.open(path: dir.appendingPathComponent("Sources/Demo/Other.swift").path, line: nil)
             nav.setFindScope(.openFiles)
             #expect(nav.findScope.title == "In Open Files")

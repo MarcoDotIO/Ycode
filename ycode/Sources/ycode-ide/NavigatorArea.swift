@@ -39,7 +39,7 @@ struct NavigatorColumn: View {
                     switch model.navigator {
                     case .project: ProjectNavigator(model: model)
                     case .sourceControl: SourceControlNavigator(model: model)
-                    case .symbols: SymbolNavigator(model: model)
+                    case .bookmarks: BookmarkNavigator(model: model)   // BookmarkNavigatorView.swift
                     case .find: FindNavigator(model: model)
                     case .issues: IssueNavigator(model: model)
                     case .tests: TestNavigator(model: model)
@@ -52,14 +52,20 @@ struct NavigatorColumn: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Rows draw their match in bold, the rest dimmed (P-037).
             .environment(\.navigatorFilterQuery, shownIndex == nil ? model.appliedFilter(index) : "")
-            // The Symbol navigator's bar: the filter alone, as the Find navigator's.
-            NavigatorFilterBar(model: model, navigator: index,
-                               spec: NavigatorBars.specs[shownIndex == nil && model.navigator == .symbols ? ShellNavigator.find.selectorIndex : index],
+            NavigatorFilterBar(model: model, navigator: index, spec: NavigatorBars.specs[index],
                                isPlaceholder: shownIndex != nil)   // NavigatorBottomBar.swift
         }
         .onChange(of: model.navigator) { old, _ in
             shownIndex = nil
             model.noteFilterRecent(old.selectorIndex)   // the navigator was left with its filter
+        }
+        // Product ▸ Delete Derived Data…'s question (P-213).
+        .alert(model.menuCoverage.deleteDerivedData?.title ?? "",
+               isPresented: Binding(get: { model.menuCoverage.deleteDerivedData != nil }, set: { if !$0 { model.answerDeleteDerivedData(delete: false) } })) {
+            Button("Delete", role: .destructive) { model.answerDeleteDerivedData(delete: true) }
+            Button("Cancel", role: .cancel) { model.answerDeleteDerivedData(delete: false) }
+        } message: {
+            Text(verbatim: model.menuCoverage.deleteDerivedData?.message ?? "")
         }
         }
     }
@@ -190,6 +196,8 @@ struct NavigatorOutline: View {
     /// ⌥←/⌥→: the row and everything under it (nil: the row alone).
     var toggleAll: ((String, Bool) -> Void)?
     var project: OutlineProjectHooks?
+    /// A row's context menu (the Bookmark navigator's Mark as Done).
+    var rowMenu: ((OutlineRow) -> [NavigatorRowMenuItem])?
     @Environment(\.colorScheme) private var scheme
     @FocusState private var hasKeyboard: Bool
     @State private var typed = ""
@@ -284,7 +292,13 @@ struct NavigatorOutline: View {
                 }
             }
             .contextMenu {
-                if let model { ProjectRowContextMenu(model: model, row: r) }   // ProjectNavigatorViews.swift
+                if let model {
+                    ProjectRowContextMenu(model: model, row: r)   // ProjectNavigatorViews.swift
+                } else if let items = rowMenu?(r) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { pair in
+                        Button(pair.element.title) { pair.element.action() }.disabled(!pair.element.isEnabled)
+                    }
+                }
             }
             .id(r.id)
             .shellTarget("row \(r.title)")
@@ -352,6 +366,13 @@ struct NavigatorOutline: View {
     }
 }
 
+/// An item of a navigator row's context menu.
+struct NavigatorRowMenuItem {
+    var title: String
+    var isEnabled = true
+    var action: () -> Void
+}
+
 /// Who has the keyboard, where a view elsewhere needs to know.
 @MainActor
 enum ShellFocus {
@@ -368,6 +389,8 @@ struct OutlineRowView: View {
     /// The row's name is edited in place (P-043).
     var rename: WorkspaceShellModel?
     @Environment(\.navigatorFilterQuery) private var filterQuery
+    /// The Find navigator in Replace mode (P-053): checkboxes and previews.
+    @Environment(\.findReplaceModel) private var replaceModel
 
     var body: some View {
         let c = colors.onSelection(isSelected && isFocused && rename == nil)   // +SelectionFocus.swift
@@ -386,8 +409,16 @@ struct OutlineRowView: View {
                 }
             }
             .padding(.leading, CGFloat(WorkspaceChrome.disclosureX) + indent)
-            NavigatorRowIconView(row: row, tint: c.tint(row.tint), unfocusedSelection: isSelected && !isFocused)   // NavigatorRowIcons.swift (rows 192, 208)
-                .frame(width: 16, height: CGFloat(WorkspaceChrome.rowHeight))
+            if let m = replaceModel, case .some(let state) = m.findInclusion(row.id) {
+                // Replace mode: a checkbox in place of the icon (mixed for a
+                // file with some of its matches checked).
+                FindReplaceCheckbox(state: state) { m.setFindInclusion(state != true, id: row.id) }
+                    .frame(width: 16, height: CGFloat(WorkspaceChrome.rowHeight))
+                    .shellTarget("find include \(row.title)")
+            } else {
+                NavigatorRowIconView(row: row, tint: c.tint(row.tint), unfocusedSelection: isSelected && !isFocused)   // NavigatorRowIcons.swift (rows 192, 208)
+                    .frame(width: 16, height: CGFloat(WorkspaceChrome.rowHeight))
+            }
             Group {
                 if let model = rename {
                     NavigatorRenameField(model: model, row: row, colors: colors)   // ProjectNavigatorViews.swift
@@ -400,12 +431,8 @@ struct OutlineRowView: View {
             .frame(minHeight: CGFloat(WorkspaceChrome.rowHeight), alignment: .leading)
             Spacer(minLength: 6)
             OutlineRowAccessories(row: row, colors: c)
-            if row.isEdited {
-                Circle().fill(c.secondaryLabel).frame(width: 6, height: 6)
-                    .frame(height: CGFloat(WorkspaceChrome.rowHeight))
-                    .padding(.trailing, 12)
-                    .help("Unsaved changes")
-            }
+            // No dot on edited rows: the title's " — Edited" and, once
+            // written, the "M" badge say it, as on macOS (P-069, L-123).
         }
         .opacity(row.isDimmed ? 0.55 : 1)
         .background {
@@ -431,10 +458,7 @@ struct OutlineRowView: View {
     func title(_ c: ShellColors) -> some View {
         let e = emphasis
         if let m = row.match {
-            // The line as the AppKit Find navigator shows it: one weight
-            // (the match is the row's subject, not set apart).
-            Text(verbatim: m.before + m.match + m.after)
-                .font(ShellFonts.row).foregroundStyle(c.navigatorLabel).lineLimit(row.lineLimit)
+            FindMatchTitle(row: row, parts: m, colors: c, replace: replaceModel)
         } else if let f = e.match {
             // The matched part bold, the rest dimmed (P-037).
             let dim = c.navigatorLabel.opacity(NavigatorFilterModel.unmatchedOpacity)
@@ -451,6 +475,94 @@ struct OutlineRowView: View {
             Text(verbatim: row.title).font(row.isBold ? ShellFonts.rowBold : ShellFonts.row).foregroundStyle(c.navigatorLabel).lineLimit(row.lineLimit)
                 .opacity(e.dimmed ? NavigatorFilterModel.unmatchedOpacity : 1)
         }
+    }
+}
+
+/// A Find result's line (`navigators.md` §Find navigator, "Results and
+/// keyboard"; P-053): the match bold on a pale yellow ground (35 %); in
+/// Replace mode a checked match struck out on pale red with the
+/// replacement after it in bold on pale green, an unchecked one dimmed.
+/// The three parts sit side by side (OpenViews' text runs have no
+/// background of their own), the line before the match giving way first.
+struct FindMatchTitle: View {
+    var row: OutlineRow
+    var parts: (before: String, match: String, after: String)
+    var colors: ShellColors
+    var replace: WorkspaceShellModel?
+
+    /// The emphasis grounds (the macOS navigator's system colours at these alphas).
+    static let highlight = Color(red: 1, green: 0.8, blue: 0).opacity(0.35)
+    static let removed = Color(red: 1, green: 0.23, blue: 0.19).opacity(0.18)
+    static let added = Color(red: 0.2, green: 0.78, blue: 0.35).opacity(0.25)
+
+    /// A piece without its outer spaces, and the room they take (a text's
+    /// own trailing or leading spaces are not laid out, so "struct" and the
+    /// match would touch): one space is about 0.28 of the row's 13 points.
+    static func kept(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
+    static func room(_ s: String, trailing: Bool) -> CGFloat {
+        let n = trailing ? s.reversed().prefix { $0 == " " }.count : s.prefix { $0 == " " }.count
+        return CGFloat(n) * spaceWidth
+    }
+    static let spaceWidth: CGFloat = 3.6
+
+    var body: some View {
+        let c = colors
+        let preview = replacePreview
+        let raw = self.parts
+        let parts = (before: Self.kept(raw.before), match: raw.match, after: Self.kept(raw.after))
+        HStack(spacing: 0) {
+            Text(verbatim: parts.before).font(ShellFonts.row).foregroundStyle(c.navigatorLabel).lineLimit(1).truncationMode(.head)
+                .padding(.trailing, Self.room(raw.before, trailing: true))
+                .layoutPriority(0)
+            if let p = preview, p.included {
+                Text(verbatim: parts.match).font(ShellFonts.rowBold).strikethrough().foregroundStyle(c.secondaryLabel)
+                    .lineLimit(1).fixedSize().background(Self.removed)
+                Text(verbatim: p.text).font(ShellFonts.rowBold).foregroundStyle(c.navigatorLabel).lineLimit(1).fixedSize()
+                    .background(Self.added)
+            } else {
+                Text(verbatim: parts.match).font(ShellFonts.rowBold).foregroundStyle(c.navigatorLabel).lineLimit(1).fixedSize()
+                    .background(Self.highlight)
+            }
+            Text(verbatim: parts.after).font(ShellFonts.row).foregroundStyle(c.navigatorLabel).lineLimit(1)
+                .padding(.leading, Self.room(raw.after, trailing: false))
+                .layoutPriority(-1)
+        }
+        .opacity(preview.map { $0.included ? 1 : 0.45 } ?? 1)
+    }
+
+    /// The replacement shown for the row's match, and whether it is checked.
+    var replacePreview: (text: String, included: Bool)? {
+        guard let m = replace, let idx = m.findIndex(of: row.id), let mi = idx.match, let plan = m.findPlan,
+              plan.files.indices.contains(idx.file), plan.files[idx.file].included.indices.contains(mi),
+              let text = m.findReplacementPreview(file: idx.file, match: mi) else { return nil }
+        return (text, plan.files[idx.file].included[mi])
+    }
+}
+
+/// Replace mode's checkbox: checked, unchecked, or mixed (nil).
+struct FindReplaceCheckbox: View {
+    var state: Bool?
+    var toggle: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let c = ShellColors(scheme)
+        let on = state != false
+        Button(action: toggle) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(on ? c.accent : Color.clear)
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous).stroke(on ? c.accent : c.secondaryLabel, lineWidth: 1)
+                if state == true {
+                    Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.white)
+                } else if state == nil {
+                    Image(systemName: "minus").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.white)
+                }
+            }
+            .frame(width: 13, height: 13)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Include")
+        .accessibilityValue(state == true ? "on" : (state == nil ? "mixed" : "off"))
     }
 }
 
@@ -485,9 +597,14 @@ struct ProjectNavigator: View {
     }
 }
 
-/// The Find navigator (`navigators.md` §Find navigator): "Find › Text ›
-/// Containing" with the match-case toggle, the query field, the scope and
-/// the count, then one row per file with its matches.
+/// The Find navigator (`navigators.md` §Find navigator; P-053), as the
+/// macOS navigator: "Mode › Kind › Match" pull-downs with the "Aa" case
+/// toggle, the query field (its magnifier holds the recent searches), in
+/// Replace mode the "With" row with Replace and Replace All, the scope
+/// pop-up with the count line, then the results — one row per file with
+/// its matches, the match bold on a pale yellow ground; in Replace mode a
+/// checkbox in place of each icon and the replacement previewed. A
+/// semantic kind shows the language server's tree.
 struct FindNavigator: View {
     @Bindable var model: WorkspaceShellModel
     @FocusState private var fieldFocused: Bool
@@ -497,75 +614,219 @@ struct FindNavigator: View {
     var body: some View {
         let c = ShellColors(scheme)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Text("Find").font(ShellFonts.mini.weight(.semibold))
-                Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(c.secondaryLabel)
-                Text("Text").font(ShellFonts.mini.weight(.semibold))
-                Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(c.secondaryLabel)
-                Text("Containing").font(ShellFonts.mini.weight(.semibold))
-                Spacer()
-                Button { model.findIgnoreCase.toggle() } label: {
-                    Text("Aa").font(ShellFonts.small).tracking(ShellFonts.smallTracking).foregroundStyle(model.findIgnoreCase ? c.tertiaryLabel : c.accent)
-                }
-                .buttonStyle(.plain)
-                .help("Match case")
-            }
-            .foregroundStyle(c.label)
-            .padding(.leading, 7)
-            .padding(.trailing, 10)
-            .frame(height: 14)
-            .padding(.top, 7)
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(c.secondaryLabel)
-                TextField("Text", text: $model.findText)
-                    .textFieldStyle(.plain)
-                    .font(ShellFonts.row)
-                    .focused($fieldFocused)
-                    .onSubmit { model.runFind() }
-                    .shellTarget("find field")
-                if !model.findText.isEmpty {
-                    Button { model.findText = "" } label: {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(c.secondaryLabel)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .background { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(c.fieldStroke, lineWidth: 1) }
-            .padding(.horizontal, 6)
-            .padding(.top, 4)
-            HStack(spacing: 2) {
-                Text(verbatim: "In \(scopeName)").font(ShellFonts.mini.weight(.semibold)).foregroundStyle(c.label)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 7)).foregroundStyle(c.label)
-                Spacer()
-                Text(verbatim: model.isSearching ? "Searching…" : model.findCountText).font(ShellFonts.mini).tracking(ShellFonts.smallTracking).foregroundStyle(c.secondaryLabel)
-                    .shellTarget("find count")
-            }
-            .padding(.leading, 7)
-            .padding(.trailing, 6)
-            .frame(height: 14)
-            .padding(.top, 4)
+            header(c)
+            queryField(c)
+            if model.find.mode == .replace { replaceRow(c) }
+            scopeRow(c)
             if model.callHierarchy.tree != nil {
                 CallHierarchyOutline(model: model.callHierarchy).padding(.top, 1)   // CallHierarchyView.swift
+            } else if model.findNav.semantic != nil {
+                NavigatorOutline(rows: model.filtered(model.semanticFindRows, navigator: 3), selection: model.findSelection,
+                                 select: { model.openSemanticFindRow($0) }, toggle: { _, _ in }, target: "find results")
+                    .padding(.top, 1)
             } else {
                 NavigatorOutline(rows: model.filtered(OutlineRows.find(model.findRows, collapsed: filtering ? [] : collapsed), navigator: 3),
-                                 selection: model.findSelection,
-                                 select: { id in if model.findRows.contains(where: { $0.id == id }) { return }; model.findSelection = id },
+                                 selection: model.findSelection ?? model.findNav.selectedFileRow,
+                                 select: { id in
+                                     if model.findRows.contains(where: { $0.id == id }) {
+                                         model.findNav.selectedFileRow = id
+                                         model.findSelection = nil
+                                         return
+                                     }
+                                     model.findNav.selectedFileRow = nil
+                                     model.findSelection = id
+                                 },
                                  toggle: { id, on in if on { collapsed.remove(id) } else { collapsed.insert(id) } }, target: "find results")
                     .padding(.top, 1)
+                    .environment(\.findReplaceModel, model.findPlan != nil ? model : nil)
             }
         }
         // Find in Workspace asks for the field (also when it switched to
         // this navigator, so the request may predate the field).
         .task(id: model.findFocusCount) { if model.findFocusCount > 0 { fieldFocused = true } }
+        .sheet(isPresented: Binding(get: { model.findNav.isEditingScopes }, set: { model.findNav.isEditingScopes = $0 })) { FindScopeEditorSheet(model: model) }   // FindScopeEditorSheet.swift
+    }
+
+    /// "Find › Text › Containing" (path components, no pop-up arrows), then "Aa".
+    func header(_ c: ShellColors) -> some View {
+        HStack(spacing: 2) {
+            pullDown(FindNavigatorModel.Mode.find == model.find.mode ? "Find" : "Replace", target: "find mode", c) {
+                ForEach(Array(["Find", "Replace"].enumerated()), id: \.offset) { pair in
+                    Button(pair.element) { model.setFindOptions(mode: FindNavigatorModel.Mode(rawValue: pair.offset)) }
+                }
+            }
+            chevron(c)
+            pullDown(model.find.query.kind.title, target: "find kind", c) {
+                ForEach(FindQuery.Kind.allCases, id: \.rawValue) { k in
+                    Button(k.title) { model.setFindOptions(kind: k) }.disabled(!k.isAvailable)
+                }
+            }
+            chevron(c)
+            pullDown(model.findMatchTitles[min(model.findMatchIndex, model.findMatchTitles.count - 1)], target: "find match", c) {
+                ForEach(Array(model.findMatchTitles.enumerated()), id: \.offset) { pair in
+                    Button(pair.element) { model.setFindOptions(match: pair.offset) }
+                }
+            }
+            Spacer(minLength: 4)
+            Button { model.setFindOptions(caseSensitive: model.findIgnoreCase) } label: {
+                Text("Aa").font(ShellFonts.small).tracking(ShellFonts.smallTracking)
+                    .foregroundStyle(model.findIgnoreCase ? c.tertiaryLabel : c.accent)
+            }
+            .buttonStyle(.plain)
+            .help("Case Sensitive")
+            .accessibilityLabel("Case Sensitive")
+            .accessibilityValue(model.findIgnoreCase ? "off" : "on")
+            .shellTarget("find case")
+        }
+        .foregroundStyle(c.label)
+        .padding(.leading, 7)
+        .padding(.trailing, 10)
+        .frame(height: 14)
+        .padding(.top, 7)
+    }
+
+    func pullDown<Items: View>(_ title: String, target: String, _ c: ShellColors, @ViewBuilder items: () -> Items) -> some View {
+        Menu { items() } label: {
+            Text(verbatim: title).font(ShellFonts.mini.weight(.semibold)).foregroundStyle(c.label)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .shellTarget(target)
+    }
+
+    func chevron(_ c: ShellColors) -> some View {
+        Image(systemName: "chevron.right").font(.system(size: 7)).foregroundStyle(c.secondaryLabel)
+    }
+
+    /// The query field; its magnifier is the recent searches' pull-down.
+    func queryField(_ c: ShellColors) -> some View {
+        HStack(spacing: 4) {
+            Menu {
+                Button(FindNavigatorRecents.title) {}.disabled(true)
+                if model.findRecents.isEmpty {
+                    Button(FindNavigatorRecents.none) {}.disabled(true)
+                } else {
+                    ForEach(Array(model.findRecents.enumerated()), id: \.offset) { pair in
+                        Button(pair.element) { model.chooseFindRecent(pair.element) }
+                    }
+                }
+                Divider()
+                Button(FindNavigatorRecents.clear) { model.clearFindRecents() }.disabled(model.findRecents.isEmpty)
+            } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(c.secondaryLabel)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(FindNavigatorRecents.title)
+            .shellTarget("find recents")
+            TextField(model.findPlaceholder, text: $model.findText)
+                .textFieldStyle(.plain)
+                .font(ShellFonts.row)
+                .focused($fieldFocused)
+                .onSubmit { model.runFind() }
+                .shellTarget("find field")
+            if !model.findText.isEmpty {
+                Button { model.findText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(c.secondaryLabel)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 24)
+        .background { RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(c.fieldStroke, lineWidth: 1) }
+        .padding(.horizontal, 6)
+        .padding(.top, 4)
+    }
+
+    /// Replace mode: the replacement ("With"), Replace and Replace All.
+    func replaceRow(_ c: ShellColors) -> some View {
+        let textual = model.find.query.kind.supportsReplace
+        return HStack(spacing: 4) {
+            TextField("With", text: Binding(get: { model.findReplacement }, set: { model.findReplacement = $0 }))
+                .frame(minWidth: 60)
+                .textFieldStyle(.plain)
+                .font(ShellFonts.small)
+                .disabled(!textual)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background { RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(c.fieldStroke, lineWidth: 1) }
+                .help(textual ? "" : "Replace works with Text, Multiple Words and Regular Expression")
+                .shellTarget("find replacement")
+            Button("Replace") { model.replaceSelectedFindMatches() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!model.canReplaceSelectedFindMatches)
+                .help("Replace the selected results")
+                .shellTarget("find replace")
+            Button("Replace All") { model.replaceAllFindMatches() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!model.canReplaceAllFindMatches)
+                .help("Replace every checked result")
+                .shellTarget("find replace all")
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 2)
+        .frame(height: 22 + 2)
+    }
+
+    /// "In Workspace" (the scope pop-up) and the count line at the right.
+    func scopeRow(_ c: ShellColors) -> some View {
+        HStack(spacing: 2) {
+            Menu {
+                ForEach(Array(model.findScopeMenu.enumerated()), id: \.offset) { pair in
+                    switch pair.element {
+                    case .separator: Divider()
+                    case .heading(let t): Button(t) {}.disabled(true)
+                    case .item(let t, let scope, let enabled):
+                        Button(t) {
+                            if let scope { model.setFindScope(scope) } else { model.findNav.isEditingScopes = true }
+                        }
+                        .disabled(!enabled)
+                    }
+                }
+            } label: {
+                HStack(spacing: 2) {
+                    Text(verbatim: model.findScopeTitle).font(ShellFonts.mini.weight(.semibold)).foregroundStyle(c.label)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 7)).foregroundStyle(c.label)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .shellTarget("find scope")
+            Spacer()
+            Text(verbatim: model.findStatusText).font(ShellFonts.mini).tracking(ShellFonts.smallTracking).foregroundStyle(c.secondaryLabel)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .shellTarget("find count")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 6)
+        .frame(height: 14)
+        .padding(.top, 4)
     }
 
     var filtering: Bool { NavigatorFilterModel.isActive(model.appliedFilter(3)) }
+}
 
-    /// The scope pull-down's title: "In Workspace" for every container,
-    /// as the reference words it (P-040).
-    var scopeName: String { "Workspace" }
+/// The query field's recent-searches menu, as the macOS search field's.
+enum FindNavigatorRecents {
+    static let title = "Recent Searches"
+    static let none = "No Recent Searches"
+    static let clear = "Clear Recent Searches"
+}
+
+/// The Find navigator's Replace mode, for the outline's rows (nil outside it).
+struct FindReplaceModelKey: EnvironmentKey {
+    static var defaultValue: WorkspaceShellModel? { nil }
+}
+
+extension EnvironmentValues {
+    var findReplaceModel: WorkspaceShellModel? {
+        get { self[FindReplaceModelKey.self] }
+        set { self[FindReplaceModelKey.self] = newValue }
+    }
 }
 
 /// The Issue navigator: the project and targets, their files, then the

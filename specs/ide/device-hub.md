@@ -2028,6 +2028,79 @@ command runners.
   the real display-stream protocol in-process, for tests and the Linux walk
   (`YCODE_IDE_HUB_STANDIN=1`) on machines without a simulator host.
 
+### I.19 A live picture of the Mac's simulators (B6-LIVESIM, planned 2026-11-30)
+
+The owner asked (2026-11-30) for a **view-only** live picture of the Mac's
+own (simctl) simulators in the hub's canvas, so a user can see a running
+device without switching to the simulator viewer. Touch, keys and the
+hardware buttons stay in the viewer. This section is the contract; the
+measured rates come from a probe of Apple's public `simctl` command line
+on 2026-12-01 (level 3), with no Apple binary read.
+
+**What the command line offers.**
+- `simctl io <udid> recordVideo <file>` cannot feed a live picture:
+  - it writes a QuickTime movie whose data is readable only after the
+    recording stops (the file stays empty while recording);
+  - it refuses a path that already exists (POSIX error 17), and with
+    `--force` it replaces a named pipe with an ordinary file, so it cannot
+    write into a pipe;
+  - its frames are written only when the screen changes, about 60 per
+    second during animation, none while the screen is still.
+- `simctl io <udid> screenshot --type=<png|jpeg|bmp> --display=<id> <file>`
+  works on a booted device. A path of `-` is taken literally as a file
+  named `-` in the working directory, not standard output, so Ycode always
+  passes a file path in a private temporary folder and deletes each file
+  after reading it.
+
+**Measured rates** (Mac, Xcode 27.1's simctl, iOS 27.2 iPhone 18 Pro and
+iOS 27.1 iPhone Duo, 1-minute load about 10–15):
+
+| Request | Median time per picture | Pictures per second | Size |
+|---|---|---|---|
+| PNG, one at a time | 581 ms (iPhone), 685 ms (Duo outer) | 1.5–1.7 | 3.3–3.5 MB |
+| JPEG, one at a time | 456 ms (iPhone), 547 ms (Duo outer) | 1.8–2.2 | 0.4–0.6 MB |
+| BMP, one at a time | 607–745 ms | 1.3–1.6 | 11–12 MB |
+| JPEG, the simctl binary called directly (not through `xcrun`) | 488 ms | 2.0 | — |
+| JPEG, 2 requests in flight | 658 ms | 2.4 | — |
+| JPEG, 4 requests in flight | 984 ms | 3.1 | — |
+
+**The rule.**
+1. **Polling.** While a Mac simulator is booted and its device is shown in
+   the canvas, Ycode polls `simctl io screenshot --type=jpeg` (JPEG is the
+   fastest and smallest) with **two requests in flight**, which gives about
+   2.4 pictures per second at about 0.7 s latency. More requests in flight
+   raise the rate a little and the latency a lot, so two is the default
+   (one named constant).
+2. **The binary.** Ycode resolves the simctl path once (`xcrun -f simctl`)
+   and calls it directly, saving `xcrun`'s lookup on every picture.
+3. **Several screens** (iPhone Duo). Ycode takes the screen list from
+   simctl's "Cannot choose between N displays" answer (§I above) and polls
+   only the screens that are lit. In the probe, `--display=1` and
+   `--display=3` answered and `--display=2` timed out after 60 s ("Timeout
+   waiting for screen surfaces"). A screen that times out once is left out
+   until the device's posture or state changes, and a single request never
+   waits longer than 2 s (Ycode kills its own simctl process by PID).
+4. **When it stops.** Polling stops when the device is not shown (another
+   device selected, the hub window hidden or minimised, or the app
+   inactive for more than 10 s), when the device leaves the Booted state,
+   and when the hub closes. Nothing polls a device the user is not looking
+   at.
+5. **Look.** The picture fills the device's screen area in the canvas's
+   frame (the same geometry as Ycode's own simulators). The status capsule
+   (§I above) keeps the device's name and state, and reads "Live picture —
+   use the simulator viewer to interact" while pictures arrive, or "Running
+   in the simulator viewer" when they don't. A click on the picture opens
+   the viewer (Show in Viewer). The canvas's control capsules keep their
+   current enabled states.
+6. **No viewer.** When no simulator viewer is installed (the case in §I
+   above), the capsule reads "Running without a viewer"; the live picture
+   still shows. This replaces the earlier "Running in the simulator
+   viewer" text in that case.
+7. **Linux.** The Mac's simctl simulators are not reachable from Linux;
+   nothing changes there.
+8. **Tests** use a fake runner that writes JPEG files, as the existing
+   simctl tests do. No test boots an Apple simulator.
+
 ## Evidence
 
 | Claim | Level | Source |
@@ -2095,3 +2168,6 @@ Level 5 was not used.
   - With `--display=1` (outer, 1398 × 2034) it gives the lit home screen of the closed device. With `--display=3` (inner, 2007 × 2853) it gives an all-black picture.
   - `simctl io enumerate` reports every screen's power state as On, so it cannot tell which screen is lit.
   - OPEN QUESTION: what the reference's Device Hub saves for a two-screen device.
+- Live picture of the Mac's simulators (§I.19, 2026-11-30 and 2026-12-01).
+  - Level 3: `simctl io recordVideo` and `simctl io screenshot` run on two test devices (iPhone 18 Pro on iOS 27.2; iPhone Duo on iOS 27.1), timed with a monotonic clock at a 1-minute load of about 10–15. This covers recordVideo's file, path and frame behaviour; the per-picture times for each type; the rates with one, two and four requests in flight; and the Duo's answering screens (1 and 3 answer, 2 times out).
+  - The polling rule, the in-flight count, the timeouts, the stop conditions and the capsule texts are Ycode decisions.

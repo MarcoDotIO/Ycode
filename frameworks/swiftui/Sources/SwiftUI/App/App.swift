@@ -79,6 +79,9 @@ package struct SceneDescription {
     /// `windowResizability(.contentSize)`: without a default size the
     /// window takes its content's ideal size (as Settings windows do).
     package var sizesToContent = false
+    /// `windowResizability(.contentMinSize)` (B6-OPENVIEWS): the window's
+    /// minimum size follows its content's minimum while it is open.
+    package var tracksContentMinSize = false
 }
 
 /// A scene-level `onChange(of:)`.
@@ -268,6 +271,7 @@ extension Scene {
         modified {
             $0.resizable = resizability != .contentSize
             $0.sizesToContent = resizability == .contentSize
+            $0.tracksContentMinSize = resizability == .contentMinSize
         }
     }
 

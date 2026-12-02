@@ -43,12 +43,17 @@ public final class EmptyEditorView: NSView, NSTableViewDataSource, NSTableViewDe
         layer?.backgroundColor = Theme.backgroundColor.cgColor
     }
 
+    /// The field's rounded box and magnifier (P-032, `StartPageMetrics`).
+    let fieldBox = StartPageFieldBox()
+    private var fieldWidth: NSLayoutConstraint!
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         field.placeholderString = "Open Quickly"
-        field.font = .systemFont(ofSize: 15)
+        field.font = .systemFont(ofSize: CGFloat(StartPageMetrics.fieldTextSize))
         field.delegate = self
+        StartPageFieldBox.strip(field)
         heading.font = .boldSystemFont(ofSize: 13)
         heading.textColor = .secondaryLabelColor
         table.addTableColumn(NSTableColumn(identifier: .init("r")))
@@ -63,19 +68,27 @@ public final class EmptyEditorView: NSView, NSTableViewDataSource, NSTableViewDe
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        for v in [field, heading, scroll] as [NSView] {
+        for v in [fieldBox, heading, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
+        field.translatesAutoresizingMaskIntoConstraints = false
+        fieldBox.addSubview(field)
+        typealias M = StartPageMetrics
+        fieldWidth = fieldBox.widthAnchor.constraint(equalToConstant: CGFloat(M.fieldWidth))
         NSLayoutConstraint.activate([
-            field.topAnchor.constraint(equalTo: topAnchor, constant: 60),
-            field.centerXAnchor.constraint(equalTo: centerXAnchor),
-            field.widthAnchor.constraint(equalToConstant: 420),
-            heading.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 22),
-            heading.leadingAnchor.constraint(equalTo: field.leadingAnchor),
+            // One Open Quickly field, 702 × 40 (§4), narrower in a narrow editor.
+            fieldBox.topAnchor.constraint(equalTo: topAnchor, constant: CGFloat(M.fieldTop)),
+            fieldBox.centerXAnchor.constraint(equalTo: centerXAnchor),
+            fieldWidth, fieldBox.heightAnchor.constraint(equalToConstant: CGFloat(M.fieldHeight)),
+            field.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor, constant: CGFloat(M.textInset)),
+            field.trailingAnchor.constraint(equalTo: fieldBox.trailingAnchor, constant: -CGFloat(M.trailingInset)),
+            field.centerYAnchor.constraint(equalTo: fieldBox.centerYAnchor),
+            heading.topAnchor.constraint(equalTo: fieldBox.bottomAnchor, constant: 22),
+            heading.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor),
             scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: field.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            scroll.leadingAnchor.constraint(equalTo: fieldBox.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: fieldBox.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -20),
         ])
     }
@@ -107,9 +120,26 @@ public final class EmptyEditorView: NSView, NSTableViewDataSource, NSTableViewDe
             }
         }
         table.reloadData()
+        // The heading and the rows always show under the field (§4).
+        heading.isHidden = false
+        table.enclosingScrollView?.isHidden = false
+        fieldBox.needsDisplay = true
+    }
+
+    public override func layout() {
+        fieldWidth.constant = CGFloat(StartPageMetrics.fieldWidth(forEditorWidth: Double(bounds.width)))
+        super.layout()
     }
 
     public func controlTextDidChange(_ obj: Notification) { search(field.stringValue) }
+    public func controlTextDidBeginEditing(_ obj: Notification) { fieldBox.needsDisplay = true }
+    public func controlTextDidEndEditing(_ obj: Notification) { fieldBox.needsDisplay = true }
+
+    /// The ring follows the keyboard focus (it is drawn by the box).
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        fieldBox.needsDisplay = true
+    }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         if sel == #selector(NSResponder.insertNewline(_:)) { open(row: max(0, table.selectedRow)); return true }

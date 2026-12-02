@@ -51,6 +51,15 @@ public final class GutterView: NSRulerView, NSViewToolTipOwner {
     public var onFixIt: ((Int) -> Void)?
     /// Fold starts: line → folded?
     public var foldStarts: [Int: Bool] = [:] { didSet { needsDisplay = true } }
+    /// The ribbon's hovered region: its capsule (`editor-depth-observed.md` §2).
+    public var ribbonHover: ClosedRange<Int>? { didSet { if oldValue != ribbonHover { needsDisplay = true } } }
+    /// The regions the ribbon's strip shows, by nesting level.
+    public var ribbonRegions: [FoldRegion] = [] { didSet { if oldValue != ribbonRegions { needsDisplay = true } } }
+    /// The pointer moved over the ribbon (the line under it, nil: left it).
+    public var onRibbonHover: ((Int?) -> Void)?
+    /// Lines with a MARK separator: the rule starts in the gutter at the
+    /// line-number column (P-055).
+    public var markLines: Set<Int> = [] { didSet { if oldValue != markLines { needsDisplay = true } } }
 
     static let ribbonWidth: CGFloat = 12
     /// The change column (§6.3.1): 11 pt at the gutter's left edge, inside
@@ -170,8 +179,11 @@ public final class GutterView: NSRulerView, NSViewToolTipOwner {
             p.windingRule = .nonZero
             p.fill()
         }
+        drawIssueTints(rows)
         if showsAuthors { drawAuthors(rows) }
         if showsChangeColumn { drawChangeBars(rows) }
+        drawMarkRules(rows)
+        if showsRibbon { drawRibbon(rows) }
         for (line, r) in rows {
             let row = NSRect(x: 2 + inset, y: r.minY, width: numberWidth - 3 - inset, height: max(r.height, 14))
             if let enabled = marks.breakpoints[line] {
@@ -192,9 +204,6 @@ public final class GutterView: NSRulerView, NSViewToolTipOwner {
                 let s = NSAttributedString(string: "\(line)", attributes: a)
                 // Right-aligned at + 38, on the code line's baseline.
                 s.draw(at: NSPoint(x: lineNumberEnd - s.size().width, y: r.minY + baselineOffset - font.ascender))
-            }
-            if showsRibbon, let folded = foldStarts[line] {
-                drawFoldMark(folded: folded, at: NSPoint(x: numberWidth + Self.ribbonWidth / 2, y: row.midY))
             }
             if let k = marks.changes[line] {
                 (k == .added ? NSColor.systemGreen : (k == .removed ? NSColor.systemRed : NSColor.systemBlue)).setFill()
@@ -237,18 +246,99 @@ public final class GutterView: NSRulerView, NSViewToolTipOwner {
         p.fill()
     }
 
-    /// A disclosure triangle in the ribbon: pointing right when folded,
-    /// down when open.
-    private func drawFoldMark(folded: Bool, at c: NSPoint) {
-        let p = NSBezierPath()
-        if folded {
-            p.move(to: NSPoint(x: c.x - 2.5, y: c.y - 4)); p.line(to: NSPoint(x: c.x + 3, y: c.y)); p.line(to: NSPoint(x: c.x - 2.5, y: c.y + 4))
-        } else {
-            p.move(to: NSPoint(x: c.x - 4, y: c.y - 2.5)); p.line(to: NSPoint(x: c.x + 4, y: c.y - 2.5)); p.line(to: NSPoint(x: c.x, y: c.y + 3))
+    /// P-072: an issue line's tint starts at the number column, after the
+    /// change column (the text view draws the rest).
+    private func drawIssueTints(_ rows: [(line: Int, rect: NSRect)]) {
+        guard !marks.issues.isEmpty, let tv = clientView as? SourceTextView, tv.showsIssues, !tv.displayState.minimizedIssues else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let x = authorsInset + CGFloat(EditorAnnotationLook.tintStart)
+        for (line, r) in rows {
+            guard let s = marks.issues[line] else { continue }
+            InlineIssueLayout.tint(s, stale: marks.issuesStale, dark: dark).setFill()
+            NSRect(x: x, y: r.minY, width: bounds.width - x, height: Theme.lineHeight).fill()
         }
-        p.close()
-        (folded ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setFill()
-        p.fill()
+    }
+
+    /// P-055: a MARK line's rule, from the line-number column to the
+    /// gutter's edge (the text view draws the rest).
+    private func drawMarkRules(_ rows: [(line: Int, rect: NSRect)]) {
+        guard !markLines.isEmpty else { return }
+        NSColor.separatorColor.setFill()
+        let x = authorsInset + CGFloat(EditorAnnotationLook.markRuleStart)
+        for (line, r) in rows where markLines.contains(line) {
+            NSRect(x: x, y: r.minY, width: bounds.width - x, height: 1).fill()
+        }
+    }
+
+    /// The ribbon (`editor-depth-observed.md` §2): a 6-point strip, each
+    /// line in its innermost region's level grey; the hovered region's
+    /// lines a capsule about 11 wide, #222222 with lighter sides and ends.
+    private func drawRibbon(_ rows: [(line: Int, rect: NSRect)]) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let centre = CGFloat(EditorFolding.ribbonCentre(codeColumn: Double(ruleThickness)))
+        let strip = CGFloat(EditorFolding.ribbonStripWidth)
+        for (line, r) in rows {
+            guard let region = FoldRegions.innermost(ribbonRegions, containing: line) else { continue }
+            NSColor(editorHex: EditorFolding.ribbonLevel(depth: region.depth, dark: dark)).setFill()
+            NSRect(x: centre - strip / 2, y: r.minY, width: strip, height: max(r.height, Theme.lineHeight)).fill()
+        }
+        guard let h = ribbonHover else { return }
+        let inside = rows.filter { h.contains($0.line) }
+        guard let a = inside.first, let b = inside.last else { return }
+        let w = CGFloat(EditorFolding.ribbonHoverWidth)
+        let box = NSRect(x: centre - w / 2, y: a.rect.minY, width: w, height: b.rect.minY + max(b.rect.height, Theme.lineHeight) - a.rect.minY)
+        let look = EditorFolding.ribbonHover(dark: dark)
+        let radius = w / 2
+        let capsule = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+        NSColor(editorHex: look.fill).setFill()
+        capsule.fill()
+        NSColor(editorHex: look.sides).setStroke()
+        capsule.lineWidth = 1
+        capsule.stroke()
+        // The ends, lighter: the top and bottom caps.
+        NSGraphicsContext.saveGraphicsState()
+        let caps = NSBezierPath(rect: NSRect(x: box.minX - 1, y: box.minY - 1, width: box.width + 2, height: radius + 1))
+        caps.append(NSBezierPath(rect: NSRect(x: box.minX - 1, y: box.maxY - radius, width: box.width + 2, height: radius + 1)))
+        caps.addClip()
+        NSColor(editorHex: look.ends).setStroke()
+        capsule.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// The ribbon's hover area, added when the gutter joins a window
+    /// (AppKit calls `updateTrackingAreas` only for views that have one).
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installRibbonTracking()
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        installRibbonTracking()
+    }
+
+    func installRibbonTracking() {
+        for t in trackingAreas where t.owner === self && t.userInfo?["ribbon"] != nil { removeTrackingArea(t) }
+        guard window != nil else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: ["ribbon": true]))
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        onRibbonHover?(showsRibbon && isInRibbonColumn(x: p.x) ? line(atGutterY: p.y) : nil)
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        onRibbonHover?(showsRibbon && isInRibbonColumn(x: p.x) ? line(atGutterY: p.y) : nil)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onRibbonHover?(nil)
     }
 
     /// The diamond's centre: where the line number's digits sit.
@@ -378,7 +468,7 @@ extension GutterView {
     /// The bar rectangles, in gutter coordinates, for the given rows.
     func changeBarRects(_ rows: [(line: Int, rect: NSRect)]) -> [(SourceChangeRegion, NSRect)] {
         var out: [(SourceChangeRegion, NSRect)] = []
-        let x: CGFloat = authorsInset + 3, w: CGFloat = 5
+        let x: CGFloat = authorsInset + CGFloat(EditorAnnotationLook.changeBarX), w = CGFloat(EditorAnnotationLook.changeBarWidth)
         for region in changeRegions {
             let covered = rows.filter { region.contains(line: $0.line) }
             if region.kind == .deleted {
@@ -398,10 +488,20 @@ extension GutterView {
         return out
     }
 
+    /// P-072: an outline in #0091FF over a #1B558A fill (dark), 4 wide at
+    /// x 3–7; a staged change in grey.
     func drawChangeBars(_ rows: [(line: Int, rect: NSRect)]) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let radius = CGFloat(EditorAnnotationLook.changeBarCorner)
         for (region, rect) in changeBarRects(rows) {
-            (region.staged ? NSColor.secondaryLabelColor : NSColor.controlAccentColor).setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 1.5, yRadius: 1.5).fill()
+            let look = EditorAnnotationLook.changeBar(staged: region.staged, dark: dark)
+            NSColor(editorHex: look.fill).setFill()
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            path.fill()
+            NSColor(editorHex: look.outline).setStroke()
+            let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5)
+            outline.lineWidth = 1
+            outline.stroke()
         }
     }
 

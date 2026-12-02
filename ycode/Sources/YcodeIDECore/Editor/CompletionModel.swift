@@ -15,7 +15,8 @@ public struct CompletionModel {
     public init() {}
 
     public mutating func reset(items: [CompletionItem], wordStart: Int, prefix: String) {
-        all = items
+        // P-081: a list for nothing typed is in name order.
+        all = CompletionListLayout.ordered(items, wordIsEmpty: prefix.isEmpty)
         self.wordStart = wordStart
         filter(prefix)
     }

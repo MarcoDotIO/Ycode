@@ -160,7 +160,10 @@ struct EditCommandItem: View {
             let target = ownerServices ?? services
             let client = target?.focus.focusedClient
             let enabled = client?.canPerform(command, clipboard: target?.clipboard) ?? false
-            Button(command.title) { target?.focus.focusedClient?.perform(command, clipboard: target?.clipboard) }
+            // B6-OPENVIEWS round 2: Undo and Redo name the action (P-061's
+            // "Undo Typing"); the focused client gives the title.
+            let custom = command == .undo || command == .redo ? client?.menuTitle(for: command) : nil
+            Button(custom ?? command.title) { target?.focus.focusedClient?.perform(command, clipboard: target?.clipboard) }
                 .keyboardShortcut(command.shortcut)
                 .disabled(!enabled)
         }

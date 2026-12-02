@@ -108,7 +108,10 @@ extension WorkspaceWindowController {
         state.begin(curve: Motion.debugArea(show: show), press: press, show: show, from: show ? closed : open, to: show ? open : closed,
                     item: debugItem)
         state.onFrame = { [weak self] p in self?.paneSlideFrame(state, split: split, divider: 0, progress: p) }
-        state.onEnd = nil
+        // The navigator keeps its width: its header rows are held from the
+        // press to the last frame (+HeaderHold.swift, beta 6).
+        navigator.holdHeaderClipping(true, for: .debugAreaSlide)
+        state.onEnd = { [weak self] in self?.navigator.holdHeaderClipping(false, for: .debugAreaSlide) }
         state.start(on: split)
         return true
     }
@@ -174,8 +177,12 @@ final class PaneSlide: NSObject {
         EditorScrollView.quietScrollersUntil = .infinity
     }
 
+    /// The split view whose divider 0 the slide moves.
+    private weak var splitView: NSSplitView?
+
     /// Starts the display link (off every display the test steps it).
     func start(on view: NSView) {
+        splitView = view as? NSSplitView
         link?.invalidate()
         guard view.window?.screen != nil, view.window?.occlusionState.contains(.visible) == true else { return }
         let l = view.displayLink(target: self, selector: #selector(step(_:)))
@@ -201,7 +208,16 @@ final class PaneSlide: NSObject {
         link = nil
         running = false
         item?.canCollapse = canCollapse
-        if !show { item?.isCollapsed = true }
+        if !show {
+            // Fix round 1, bug 6: AppKit opens a collapsed pane again at the
+            // width it had when it collapsed, which after the slide is about
+            // none, so a show that does not slide (⌘1–⌘9, View ▸ Navigators,
+            // Find) opened the navigator at its 135-point minimum, with Run |
+            // Stop pushed into "»". The pane collapses from its open width
+            // (in the same pass: nothing is drawn between).
+            splitView?.setPosition(from, ofDividerAt: 0)
+            item?.isCollapsed = true
+        }
         item?.minimumThickness = minimum
         EditorBlurMotion.end()
         EditorScrollView.quietScrollersUntil = CACurrentMediaTime() + EditorScrollView.quietAfterSlide

@@ -173,10 +173,11 @@ private func git(_ dir: URL, _ args: String...) throws -> String {
         let wc = try window(dir)
         wc.open(path: dir.appendingPathComponent("Sources/App/main.swift").path, line: nil)
         let e = wc.editor
+        // A brace fold hides its closing brace's line too (P-057).
         wc.foldMethodsAndFunctions(nil)
-        #expect(e.hiddenLines == [6, 9])
+        #expect(e.hiddenLines == [6, 7, 9, 10])
         wc.foldCommentBlocks(nil)
-        #expect(e.hiddenLines == [2, 3, 6, 9] && e.gutter.foldStarts[1] == true)
+        #expect(e.hiddenLines == [2, 3, 6, 7, 9, 10] && e.gutter.foldStarts[1] == true)
         wc.unfoldMethodsAndFunctions(nil)
         #expect(e.hiddenLines == [2, 3])
         wc.unfoldCommentBlocks(nil)

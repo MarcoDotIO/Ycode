@@ -101,6 +101,10 @@ typedef struct OVSDLAPI {
     OV_SDL_FN(MaximizeWindow);
     OV_SDL_FN(RestoreWindow);
     OV_SDL_FN(SetWindowFullscreen);
+    /* B6-OPENVIEWS: pointer shapes (`pointerStyle`). */
+    OV_SDL_FN(CreateSystemCursor);
+    OV_SDL_FN(SetCursor);
+    OV_SDL_FN(DestroyCursor);
 } OVSDLAPI;
 
 #undef OV_SDL_FN
@@ -114,6 +118,7 @@ static const uint64_t OV_SDL_WINDOW_POPUP_MENU = SDL_WINDOW_POPUP_MENU;
 static const uint64_t OV_SDL_WINDOW_NOT_FOCUSABLE = SDL_WINDOW_NOT_FOCUSABLE;
 static const uint64_t OV_SDL_WINDOW_BORDERLESS = SDL_WINDOW_BORDERLESS;
 static const uint64_t OV_SDL_WINDOW_MAXIMIZED = SDL_WINDOW_MAXIMIZED;
+static const uint64_t OV_SDL_WINDOW_MINIMIZED = SDL_WINDOW_MINIMIZED;
 static const uint64_t OV_SDL_WINDOW_FULLSCREEN = SDL_WINDOW_FULLSCREEN;
 
 /*

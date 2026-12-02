@@ -101,7 +101,7 @@ extension WorkspaceWindowController {
         EditorScrollView.quietScrollersUntil = .infinity
         // The navigator keeps its width: its header stacks stop checking for
         // clipping every frame (+HeaderHold.swift).
-        navigator.holdHeaderClipping(true)
+        navigator.holdHeaderClipping(true, for: .inspectorSlide)
         let link = split.displayLink(target: state, selector: #selector(InspectorSlideState.step(_:)))
         state.onFrame = { [weak self] progress in self?.inspectorSlideFrame(progress) }
         link.add(to: .main, forMode: .common)
@@ -151,7 +151,7 @@ extension WorkspaceWindowController {
         guard state.running else { return }
         state.ending = false
         state.running = false
-        navigator.holdHeaderClipping(false)
+        navigator.holdHeaderClipping(false, for: .inspectorSlide)
         EditorBlurMotion.end()
         EditorScrollView.quietScrollersUntil = CACurrentMediaTime() + EditorScrollView.quietAfterSlide
         updateToolbarState()

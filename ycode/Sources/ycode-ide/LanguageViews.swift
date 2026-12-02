@@ -26,14 +26,15 @@ struct QuickHelpContent: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if popover && document.isModule { moduleBody } else { symbolBody }
+        // A module in the popover and the inspector alike (beta 5 leftover).
+        if document.isModule { moduleBody } else { symbolBody }
     }
 
     var symbolBody: some View {
         let c = ShellColors(scheme)
         let d = document
         return VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: d.title).font(Font.system(size: 15, weight: .bold)).foregroundStyle(c.label)
+            Text(verbatim: d.displayTitle).font(Font.system(size: 15, weight: .bold)).foregroundStyle(c.label)
                 .shellTarget("quickhelp title")
             if let s = d.summary { paragraph(s, c) }
             if !d.declaration.isEmpty, popover {
@@ -102,9 +103,21 @@ struct QuickHelpContent: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous).fill(c.accent.opacity(0.10))
-                        .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(c.accent.opacity(0.35), lineWidth: 1) }
+                    // §11: Note a grey border, Important yellow (border and tint).
+                    let style = QuickHelpPopoverMetrics.callout(pair.element.title)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(popoverHex: style.border).opacity(style.tint))
+                        .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(Color(popoverHex: style.border).opacity(0.8), lineWidth: 1) }
                 }
+            }
+            // P-082: Relationships ▸ Conforms To, the protocols in monospaced type.
+            if !d.conformances.isEmpty {
+                section(QuickHelpDocument.relationshipsTitle, c)
+                    .shellTarget("quickhelp relationships")
+                Text(QuickHelpDocument.conformsToTitle).font(ShellFonts.smallBold).foregroundStyle(c.label)
+                Text(verbatim: d.conformances.joined(separator: ", "))
+                    .font(Font.system(size: CGFloat(QuickHelpPopoverMetrics.relationshipFontSize), design: .monospaced)).foregroundStyle(c.label)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .shellTarget("quickhelp conformances")
             }
             if d.showsDocumentationLink {
                 Button { model.openDocumentation(for: d.title) } label: {
@@ -198,6 +211,8 @@ struct QuickHelpInspector: View {
 struct QuickHelpPopoverLayer: View {
     var model: WorkspaceShellModel
     let controller: SourceEditorController
+    /// The body's height as laid out (without the arrow).
+    @State private var bodyHeight: CGFloat = 132
     @Environment(\.colorScheme) private var scheme
 
     static let width = CGFloat(QuickHelpPopoverMetrics.width)
@@ -210,34 +225,71 @@ struct QuickHelpPopoverLayer: View {
                 let word = TextCommands.identifierRange(in: controller.buffer.text, at: p.offset)
                 let endX = word.map { controller.symbolAnchor($0.location + $0.length).x } ?? a.x + 8
                 let startX = word.map { controller.symbolAnchor($0.location).x } ?? a.x
-                let place = Self.placement(symbol: CGRect(x: startX, y: a.y, width: max(1, endX - startX), height: controller.lineHeight),
-                                           width: geo.size.width)
-                // Bottom-aligned at the arrow's tip, so a tall popover near
-                // the top grows upward past the editor instead of flipping.
+                let symbol = CGRect(x: startX, y: a.y, width: max(1, endX - startX), height: controller.lineHeight)
+                // B6-OPENVIEWS' `PopoverFit` (P-082): above the symbol,
+                // centred on it, inside the window (the area runs from the
+                // window's top to the editor's bottom); flipped below only
+                // when the window has no room above (the reference's popover
+                // never flips: it leaves the window, which a Linux window
+                // cannot draw outside).
+                // Fix round 2 (§11): inside the editor area, never over the toolbar.
+                let fit = Self.fit(symbol: symbol, bodyHeight: min(bodyHeight, CGFloat(QuickHelpPopoverMetrics.maxBodyHeight)), editor: geo.size, windowTop: 0)
+                let above = fit.edge == .top
+                let arrow = CGFloat(PopoverMetrics.arrowHeight)
                 QuickHelpContent(document: p.document, model: model, popover: true)
                     .frame(width: Self.width - CGFloat(2 * QuickHelpPopoverMetrics.sideInset), alignment: .leading)
                     .padding(.horizontal, CGFloat(QuickHelpPopoverMetrics.sideInset))
                     .padding(.top, CGFloat(QuickHelpPopoverMetrics.topInset))
                     .padding(.bottom, CGFloat(QuickHelpPopoverMetrics.bottomInset))
-                    .padding(.bottom, CGFloat(PopoverMetrics.arrowHeight))
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { h in if abs(h - bodyHeight) > 0.5 { bodyHeight = h } }
+                    .frame(height: max(1, fit.frame.height - arrow), alignment: .top)
+                    .clipped()
+                    .padding(above ? .bottom : .top, arrow)
                     .background {
-                        AnchoredPopoverBackground(edge: .above, arrowTipX: CGFloat(place.arrowTipX), fill: PopoverMaterial.quickHelpBody(dark: dark), dark: dark)
+                        AnchoredPopoverBackground(edge: above ? .above : .below, arrowTipX: fit.arrowTip,
+                                                  fill: PopoverMaterial.quickHelpBody(dark: dark), dark: dark)
                     }
                     .onTapGesture {}
                     .shellTarget("quickhelp popover")
-                    .offset(x: place.body.minX)
-                    .frame(width: geo.size.width, height: max(1, place.arrowTip.y), alignment: .bottomLeading)
+                    .frame(width: fit.frame.width, height: fit.frame.height, alignment: .topLeading)
+                    .offset(x: fit.frame.minX, y: fit.frame.minY)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             }
         }
         .allowsHitTesting(model.languageFeatures.popover != nil)
     }
 
-    /// The popover's place for a symbol's rectangle in the editor: centred
-    /// on it, above it (`PopoverPlacement`), kept inside the editor's width.
-    static func placement(symbol: CGRect, width: CGFloat) -> PopoverPlacement {
-        PopoverPlacement.place(anchor: symbol, bodySize: CGSize(width: Self.width, height: 0), edge: .above,
-                               gap: PopoverMetrics.textAnchorGap, bounds: CGRect(x: 8, y: 0, width: max(Self.width, width - 16), height: 0))
+    /// The popover's frame (with its arrow) for a symbol's rectangle in the
+    /// editor: `PopoverFit` with the symbol 3 points taller at each side
+    /// (the arrow's tip stops short of the line) and the area from the
+    /// window's top (`windowTop` above the editor) to the editor's bottom.
+    static func fit(symbol: CGRect, bodyHeight: CGFloat, editor: CGSize, windowTop: CGFloat) -> QuickHelpFit {
+        let gap = CGFloat(PopoverMetrics.textAnchorGap)
+        let area = CGRect(x: 0, y: -max(0, windowTop), width: editor.width, height: editor.height + max(0, windowTop))
+        let anchor = symbol.insetBy(dx: 0, dy: -gap), body = CGSize(width: Self.width, height: bodyHeight)
+        #if os(Linux)
+        let f = PopoverFit.place(body: body, anchor: anchor, edge: .top, area: area)
+        return QuickHelpFit(edge: f.edge == .top ? .top : .bottom, frame: f.frame, arrowTip: f.arrowTip)
+        #else
+        // Apple's SwiftUI (the macOS build of this IDE) has no `PopoverFit`:
+        // the same rule, above when it fits, else below, inside the area.
+        let a = area.insetBy(dx: 8, dy: 8), arrow = CGFloat(PopoverMetrics.arrowHeight)
+        let above = anchor.minY - a.minY >= body.height + arrow || anchor.minY - a.minY >= a.maxY - anchor.maxY
+        let h = min(body.height + arrow, above ? anchor.minY - a.minY : a.maxY - anchor.maxY)
+        let x = min(max(anchor.midX - body.width / 2, a.minX), max(a.minX, a.maxX - body.width))
+        let frame = CGRect(x: x, y: above ? anchor.minY - h : anchor.maxY, width: body.width, height: max(arrow + 1, h))
+        return QuickHelpFit(edge: above ? .top : .bottom, frame: frame, arrowTip: anchor.midX - x)
+        #endif
     }
+}
+
+/// Where Quick Help goes: the anchor's edge it sits on, its frame with the
+/// arrow, the arrow tip's offset from its left.
+struct QuickHelpFit {
+    enum Side { case top, bottom }
+    var edge: Side
+    var frame: CGRect
+    var arrowTip: CGFloat
 }
 
 /// A popover's outline: a rounded rectangle with an arrow on its top edge
@@ -404,6 +456,164 @@ struct RenameSheet: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 3)
         }
+    }
+}
+
+/// Refactor ▸ Rename… as a mode over the editor (P-085, `RenameMode`; the
+/// macOS `RenameModeView`): a bar with the new name, the scope toggles All
+/// (n) / Code / File Names / Comments / Strings / Other with their counts,
+/// Cancel and Rename; under it the excerpts of every file with an included
+/// occurrence, each shown with the new name on a tint.
+struct RenameModeOverlay: View {
+    var model: WorkspaceShellModel
+    @FocusState private var nameFocused: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let c = ShellColors(scheme)
+        let m = RenameModeMetrics.self
+        if let mode = model.languageFeatures.renameMode {
+            VStack(spacing: 0) {
+                // §5: the mode's jump bar; the name is typed in place in the excerpts.
+                HStack {
+                    Text(RenameModeMetrics.jumpBarTitle).font(ShellFonts.small).foregroundStyle(c.secondaryLabel)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, CGFloat(m.sideInset))
+                .frame(height: CGFloat(m.jumpBarHeight))
+                .shellTarget("rename jumpbar")
+                HStack(spacing: 6) {
+                    scopeToggle(mode.allTitle, on: mode.isAllIncluded, enabled: true, c) { model.languageFeatures.renameMode?.toggleAll() }
+                        .shellTarget("rename scope all")
+                    ForEach(RenameMode.Scope.allCases, id: \.rawValue) { s in
+                        scopeToggle(mode.title(s), on: mode.included.contains(s), enabled: mode.count(s) > 0, c) {
+                            model.languageFeatures.renameMode?.toggle(s)
+                        }
+                        .shellTarget("rename scope \(s.title)")
+                    }
+                    Spacer(minLength: 8)
+                    Button("Cancel") { model.cancelRenameMode() }
+                        .keyboardShortcut(.cancelAction).buttonStyle(.bordered).fixedSize().shellTarget("rename cancel")
+                    Button("Rename") { Task { await model.applyRenameMode() } }
+                        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).fixedSize()
+                        .disabled(!mode.canRename || mode.includedCount == 0)
+                        .shellTarget("rename go")
+                }
+                .padding(.horizontal, CGFloat(m.sideInset))
+                .frame(height: CGFloat(m.barHeight))
+                Hairline(color: c.separator)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(mode.excerpts.enumerated()), id: \.offset) { pair in excerpt(pair.element, mode, c) }
+                    }
+                    .padding(.horizontal, CGFloat(m.sideInset))
+                    .padding(.top, 10)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .shellTarget("rename excerpts")
+            }
+            .background(c.content)
+            .clipped()
+            .onKeyPress(.escape) {
+                model.cancelRenameMode()
+                return .handled
+            }
+            .task { nameFocused = true }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Rename")
+            .shellTarget("rename mode")
+        }
+    }
+
+    private func scopeToggle(_ title: String, on: Bool, enabled: Bool, _ c: ShellColors, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title).font(ShellFonts.small).foregroundStyle(on ? c.label : c.secondaryLabel)
+                .padding(.horizontal, 9)
+                .frame(height: CGFloat(RenameModeMetrics.toggleHeight))
+                .background {
+                    Capsule().fill(on ? c.label.opacity(0.14) : Color.clear)
+                        .overlay { Capsule().stroke(c.fieldStroke, lineWidth: 1) }
+                }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(!enabled)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    @ViewBuilder
+    private func excerpt(_ e: RenameMode.Excerpt, _ mode: RenameMode, _ c: ShellColors) -> some View {
+        HStack(spacing: 6) {
+            // §5: a disclosure triangle and a checkbox before the file's name.
+            let path = e.path
+            Button { model.languageFeatures.renameMode?.toggleCollapsed(path) } label: {
+                Image(systemName: mode.collapsedFiles.contains(path) ? "chevron.right" : "chevron.down").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(c.secondaryLabel).frame(width: 14, height: 14)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show Excerpts")
+            Toggle("", isOn: Binding(get: { !(model.languageFeatures.renameMode?.excludedFiles.contains(path) ?? false) },
+                                     set: { _ in model.languageFeatures.renameMode?.toggleFile(path) }))
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+                .accessibilityLabel("Include \(e.name)")
+                .shellTarget("rename include \(e.name)")
+            FileGlyphImage(fileName: e.name, box: (11.5, 11.5)).frame(width: 14, height: 14)
+            Text(verbatim: e.name).font(ShellFonts.rowBold).foregroundStyle(c.label)
+            Text(verbatim: "\(e.count)").font(ShellFonts.small).foregroundStyle(c.secondaryLabel)
+        }
+        .frame(height: CGFloat(RenameModeMetrics.fileHeaderHeight))
+        .padding(.top, CGFloat(RenameModeMetrics.fileSpacing))
+        .shellTarget("rename file \(e.name)")
+        if mode.fileRenames.contains(where: { $0.from == e.path }) {
+            Text(verbatim: "Renames the file to \(mode.newName).\((e.path as NSString).pathExtension)").font(ShellFonts.small).foregroundStyle(c.secondaryLabel)
+        }
+        ForEach(Array(e.lines.enumerated()), id: \.offset) { pair in
+            let p = mode.preview(pair.element)
+            HStack(spacing: 8) {
+                Text(verbatim: "\(pair.element.number)").font(ShellFonts.editor(12)).foregroundStyle(c.tertiaryLabel)
+                    .frame(width: 40, alignment: .trailing)
+                if let split = mode.activeSplit(pair.element, path: e.path) {
+                    // §5: the active occurrence is the name, outlined, typed in place.
+                    HStack(spacing: 0) {
+                        Text(verbatim: split.before).font(ShellFonts.editor(12)).foregroundStyle(c.label)
+                        TextField(mode.oldName, text: Binding(get: { model.languageFeatures.renameMode?.newName ?? "" },
+                                                              set: { model.languageFeatures.renameMode?.newName = $0 }))
+                            .textFieldStyle(.plain)
+                            .font(ShellFonts.editor(12))
+                            // Fix round 3: as wide as the name, growing as it is typed.
+                            .frame(width: CGFloat(RenameModeMetrics.nameFieldWidth(mode.newName.isEmpty ? mode.oldName : mode.newName, advance: 12 * 0.602)))
+                            .focused($nameFocused)
+                            .onSubmit { Task { await model.applyRenameMode() } }
+                            .padding(.horizontal, 2)
+                            .overlay { RoundedRectangle(cornerRadius: 3, style: .continuous).stroke(c.accent, lineWidth: 1.5) }
+                            .accessibilityLabel("New Name")
+                            .shellTarget("rename name")
+                        Self.marked(split.after, split.afterMarks, c).font(ShellFonts.editor(12)).lineLimit(1)
+                    }
+                } else {
+                    Self.marked(p.text, p.marks, c).font(ShellFonts.editor(12)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: CGFloat(RenameModeMetrics.lineHeight))
+        }
+    }
+
+    /// The line with each new name on a yellow tint.
+    static func marked(_ text: String, _ marks: [NSRange], _ c: ShellColors) -> Text {
+        let ns = text as NSString
+        var parts: [Text] = []
+        var at = 0
+        for m in marks.sorted(by: { $0.location < $1.location }) where m.location >= at && NSMaxRange(m) <= ns.length {
+            parts.append(Text(verbatim: ns.substring(with: NSRange(location: at, length: m.location - at))).foregroundStyle(c.label))
+            // §5: the other occurrences in the accent colour, following the typing.
+            parts.append(Text(verbatim: ns.substring(with: m)).foregroundStyle(c.accent).bold())
+            at = NSMaxRange(m)
+        }
+        parts.append(Text(verbatim: ns.substring(from: at)).foregroundStyle(c.label))
+        return parts.reduce(Text(verbatim: ""), +)
     }
 }
 

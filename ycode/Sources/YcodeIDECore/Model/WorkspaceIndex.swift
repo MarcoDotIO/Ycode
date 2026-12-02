@@ -95,12 +95,18 @@ public enum SymbolScanner {
         public var line: Int
         /// Members, for types (Swift only).
         public var children: [Symbol] = []
-        public init(kind: Kind, name: String, line: Int, children: [Symbol] = []) {
+        /// A Swift function's or initializer's argument labels, "(_:of:)"
+        /// (P-075; SymbolSignatures.swift); nil for other kinds.
+        public var labels: String?
+        public init(kind: Kind, name: String, line: Int, children: [Symbol] = [], labels: String? = nil) {
             self.kind = kind
             self.name = name
             self.line = line
             self.children = children
+            self.labels = labels
         }
+        /// The name the jump bar and its menu show: "insert(_:)" (P-075).
+        public var displayName: String { labels.map { name + $0 } ?? name }
     }
 
     /// Top-level declarations (brace depth 0) of a file.
@@ -120,7 +126,7 @@ public enum SymbolScanner {
             "class": .class, "struct": .struct, "enum": .enum, "protocol": .protocol, "extension": .extension,
             "actor": .actor, "func": .function, "typealias": .typealias, "macro": .macro,
         ]
-        if language == .swift { return swiftSymbols(words, index: index, kinds: swiftKinds) }
+        if language == .swift { return swiftSymbols(words, index: index, kinds: swiftKinds, text: units) }
         for (i, w) in words.enumerated() where w.depth == 0 {
             do {
                 if w.text == "@interface" || w.text == "@implementation", i + 1 < words.count {
@@ -141,7 +147,7 @@ public enum SymbolScanner {
 
     /// Swift declarations as a tree: types hold the declarations made
     /// directly in their bodies; function bodies are not entered.
-    static func swiftSymbols(_ words: [Word], index: LineIndex, kinds: [String: Symbol.Kind]) -> [Symbol] {
+    static func swiftSymbols(_ words: [Word], index: LineIndex, kinds: [String: Symbol.Kind], text: [UInt16] = []) -> [Symbol] {
         // Open type bodies: (symbol, depth of its members).
         var stack: [(Symbol, Int)] = []
         var top: [Symbol] = []
@@ -167,14 +173,15 @@ public enum SymbolScanner {
             let next = i + 1 < words.count ? words[i + 1] : nil
             let line = index.line(at: w.offset)
             if let kind = kinds[w.text], let n = next, n.isIdentifier, !(w.text == "class" && (n.text == "func" || n.text == "var")) {
-                let s = Symbol(kind: kind, name: n.text, line: line)
+                var s = Symbol(kind: kind, name: n.text, line: line)
+                if kind == .function || kind == .macro { s.labels = argumentLabels(in: text, after: n.offset + n.text.utf16.count) }
                 if kind.isContainer { pending = (s, w.depth) } else { add(s) }
             } else if !stack.isEmpty, ["var", "let"].contains(w.text), let n = next, n.isIdentifier {
                 add(Symbol(kind: .property, name: n.text, line: line))
             } else if !stack.isEmpty, w.text == "case", stack.last?.0.kind == .enum, let n = next, n.isIdentifier {
                 add(Symbol(kind: .enumCase, name: n.text, line: line))
             } else if !stack.isEmpty, w.text == "init" {
-                add(Symbol(kind: .initializer, name: "init", line: line))
+                add(Symbol(kind: .initializer, name: "init", line: line, labels: argumentLabels(in: text, after: w.offset + 4)))
             }
         }
         if let (s, _) = pending { add(s) }

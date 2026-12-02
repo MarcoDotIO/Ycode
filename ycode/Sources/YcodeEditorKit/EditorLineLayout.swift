@@ -24,10 +24,13 @@ public struct EditorRun: Equatable, Sendable {
     /// Drawn in the proportional face, off the grid: a documentation
     /// comment's text (P-054, `EditorDocCommentStyle`).
     public var proportional: Bool
-    public init(_ text: String, role: SyntaxTokenKind.Role? = nil, proportional: Bool = false) {
+    /// Drawn bold besides the keywords: a `// MARK:` comment (P-055).
+    public var bold: Bool
+    public init(_ text: String, role: SyntaxTokenKind.Role? = nil, proportional: Bool = false, bold: Bool = false) {
         self.text = text
         self.role = role
         self.proportional = proportional
+        self.bold = bold
     }
 }
 
@@ -56,8 +59,8 @@ extension EditorDisplayLine {
             } else if left <= 0 {
                 after.append(r)
             } else {
-                before.append(EditorRun(String(r.text.prefix(left)), role: r.role, proportional: r.proportional))
-                after.append(EditorRun(String(r.text.dropFirst(left)), role: r.role, proportional: r.proportional))
+                before.append(EditorRun(String(r.text.prefix(left)), role: r.role, proportional: r.proportional, bold: r.bold))
+                after.append(EditorRun(String(r.text.dropFirst(left)), role: r.role, proportional: r.proportional, bold: r.bold))
                 left = 0
             }
         }
@@ -247,23 +250,28 @@ public final class EditorLineLayout {
         }
         var out: [EditorRun] = []
         var column = firstColumn
-        func add(_ r: Range<Int>, _ role: SyntaxTokenKind.Role?, proportional: Bool = false) {
+        func add(_ r: Range<Int>, _ role: SyntaxTokenKind.Role?, proportional: Bool = false, bold: Bool = false) {
             guard !r.isEmpty else { return }
             let s = expandTabs(String(decoding: units[r], as: UTF16.self), column: &column)
-            if let last = out.last, last.role == role, last.proportional == proportional {
+            if let last = out.last, last.role == role, last.proportional == proportional, last.bold == bold {
                 out[out.count - 1].text += s
             } else {
-                out.append(EditorRun(s, role: role, proportional: proportional))
+                out.append(EditorRun(s, role: role, proportional: proportional, bold: bold))
             }
         }
+        let json = doc.language == .json
         let proportional = proportionalRanges(line: n, in: buffer)
         var at = line.lowerBound
         for t in doc.tokens(onLine: n).sorted(by: { $0.location < $1.location }) {
             let a = max(t.location, at), b = min(t.end, line.upperBound)
             guard a < b else { continue }
             add(at..<a, nil)
-            let role = t.kind.role == .identifier ? nil : t.kind.role
-            if t.kind == .docComment, !proportional.isEmpty {
+            // P-055: a JSON key in the keyword's colour and weight; a
+            // `// MARK:` comment bold.
+            let role = json && t.kind == .key ? .keyword : (t.kind.role == .identifier ? nil : t.kind.role)
+            if t.kind == .comment, Self.isMarkComment(units, a, b) {
+                add(a..<b, role, bold: true)
+            } else if t.kind == .docComment, !proportional.isEmpty {
                 // The delimiters on the grid, the text in the proportional face.
                 var i = a
                 for p in proportional where p.upperBound > a && p.lowerBound < b {
@@ -280,6 +288,17 @@ public final class EditorLineLayout {
         }
         add(at..<line.upperBound, nil)
         return EditorDisplayLine(runs: out, firstColumn: firstColumn)
+    }
+
+    /// Whether a comment starts with `// MARK:` (P-055).
+    static func isMarkComment(_ units: [UInt16], _ a: Int, _ b: Int) -> Bool {
+        let mark: [UInt16] = Array("MARK:".utf16)
+        var i = a
+        guard i + 2 <= b, units[i] == 47, units[i + 1] == 47 else { return false }
+        i += 2
+        while i < b, units[i] == 32 { i += 1 }
+        guard i + mark.count <= b else { return false }
+        return Array(units[i..<(i + mark.count)]) == mark
     }
 
     func expandTabs(_ s: String, column: inout Int) -> String {

@@ -200,10 +200,11 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         e.onContentMovedUnderBars = { [weak self] in self?.debugArea.bottomBarBackdrop?.needsDisplay = true }
         wireEditorExtras(e)
         e.onSelectionChange = { [weak self, weak e] url, p in
-            // An editor showing another view (an image) has no position.
-            let text = e?.auxiliary == nil
-            self?.debugArea.setPosition(line: text ? p.line + 1 : 0, column: p.character + 1)
-            guard let self, self.inspector.selectedIndex == 2, self.session.language != nil else { return }
+            self?.showCaretPosition(of: e, p)   // the focused editor's only (+CaretPosition.swift)
+            guard let self, self.inspector.selectedIndex == 2 else { return }
+            // A module name in an import: its Quick Help (+ModuleQuickHelp.swift).
+            if let doc = self.moduleQuickHelp(at: p) { return self.inspector.showQuickHelp(document: doc) }
+            guard self.session.language != nil else { return }
             Task {
                 let text = await self.session.hover(url, at: p)
                 self.inspector.showQuickHelp(text, file: text == nil ? nil : await self.session.definition(url, at: p)?.url.path)
@@ -216,6 +217,7 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         }
         e.completionProvider = { [weak self] url, p in await self?.session.completions(url, at: p) ?? [] }
         e.onSave = { [weak self] url in
+            self?.documentWritten(url)   // +B6Tabs.swift (P-069)
             self?.session.language?.saved(url)
             self?.scheduleCanvasRefresh(url)
         }
@@ -380,6 +382,7 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         wire(editor)
         editorArea.configure = { [weak self] e in self?.wire(e) }
         editorArea.onFocusChange = { [weak self] e in self?.editorFocused(e) }
+        installB6Tabs()   // +B6Tabs.swift: tab tooltips, jump-bar menus, Related Items
         navigator.onAddBreakpoint = { [weak self] kind in
             switch kind {
             case .exception: self?.addExceptionBreakpoint(swift: false)
@@ -465,7 +468,9 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         return session.model.url.lastPathComponent
     }
 
-    public var windowTitle: String { Self.windowTitle(workspace: session.model.displayName, document: windowDocumentName) }
+    public var windowTitle: String {
+        EditedState.windowTitle(Self.windowTitle(workspace: session.model.displayName, document: windowDocumentName), edited: isWindowDocumentEdited)   // P-069
+    }
 
     func updateWindowTitle() {
         // Through the document machinery when there is a document, so its
@@ -1024,6 +1029,7 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         if let url = e.fileURL { inspector.show(file: url) }
         editorArea.reloadTabBar()
         editorArea.updatePaneChrome()   // editor-area.md E.2
+        showFocusedCaretPosition()   // +CaretPosition.swift
         updateWindowTitle()
         updateToolbarState()
     }
@@ -1046,12 +1052,16 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
     @objc public func goBack(_ sender: Any?) { goBack(in: editor) }
     @objc public func goForward(_ sender: Any?) { goForward(in: editor) }
 
-    /// File ▸ New ▸ Tab (⌘T): a new editor tab showing the Start Page, or
-    /// the same file (Settings ▸ Navigation ▸ New Editor Tabs Open With).
-    @objc public func newTab(_ sender: Any?) {
+    /// File ▸ New ▸ Tab (⌘T): a "Start Page" tab in the window's editor tab
+    /// bar (owner decision 16 as the 2026-12-01 capture measured it, P-032).
+    @objc public func newTab(_ sender: Any?) { newEditorTab() }
+
+    /// A new editor tab after the current one, showing the Start Page or the
+    /// same file (Settings ▸ Navigation ▸ New Editor Tabs Open With).
+    public func newEditorTab() {
         let current = editor.history.current
         let e = editorArea.newTab()
-        if Preferences.shared.newEditorTabsOpenWith == .sameDocument, let current { open(path: current, line: nil) } else { showEmptyEditor(e); updateWindowTitle() }
+        if Preferences.shared.newEditorTabsOpenWith == .sameDocument, let current { open(path: current, line: nil) } else { showEmptyEditor(e); updateWindowTitle(); focusStartPage(e) }
         editorArea.reloadTabBar()
     }
 
@@ -1092,9 +1102,10 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         guard editor.fileURL != nil else { NSSound.beep(); return }
         try? editor.save()
         editor.closeFile()
-        // Beside another pane, the emptied pane says "No Editor" and keeps
-        // its share of the split (P-066); a lone editor shows its empty state.
-        if EditorPanePlaceholder.shows(paneCount: editorArea.tab.editors.count) { editor.showNoEditor() }
+        // Beside another pane, the emptied pane keeps its share of the split
+        // and shows the Start Page's Open Quickly field and Recent Files
+        // (P-066, fix round 2); a lone editor shows its empty state.
+        if EditorPanePlaceholder.shows(paneCount: editorArea.tab.editors.count) { showEmptyEditor(editor) }
         inspector.show(file: nil)
         editorArea.reloadTabBar()
     }
@@ -1384,6 +1395,7 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
 
     /// Pin Editor Tabs ▸ Automatically: editing a document pins its tab.
     func noteDocumentEdited(_ e: SourceEditorController) {
+        noteEditedState()   // +B6Tabs.swift (P-069)
         guard Preferences.shared.pinEditorTabs == .automatically,
               let t = editorArea.tabs.first(where: { $0.editors.contains { $0 === e } }), !t.isPinned else { return }
         t.isPinned = true
@@ -1552,7 +1564,7 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         let c = DevicesController(devices: lists.devices, simulators: lists.simulators)
         configureYcodeRemoteDevice(c)
         // The Mac's simctl simulators start, shut down and restart from the hub (device-hub.md, 2026-11-17).
-        c.simctlControl = SimctlDeviceControl()
+        c.simctlControl = .thisMac()
         devices = c
         guard window?.isVisible == true else { _ = c.view; return c }
         let w = c.makeWindow()
@@ -1759,12 +1771,14 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
                 // build of the Issue navigator's: the run ends with its failures.
                 if WorkspaceSession.BuildActivityText.isBuild(s), session.testActivityProgress == nil, !navigator.issueModel.isBuilding {
                     navigator.issuesBuildStarted()
+                    editorsIssuesBuildStarted()   // +IssueCounts.swift (bug 5)
                 }
                 activityView.status = s
             case .finished(let s):
                 if s.contains("Build") || s.contains("Clean") {
                     navigator.issuesBuildFinished(session.displayedIssues, full: s.contains("Clean"),
                                                   compiledFiles: IssueNavigatorModel.compiledFiles(inLog: session.buildLog, isPackage: session.model.kind == .package))
+                    refreshIssueCounts()   // the build retired the last one's issues (+IssueCounts.swift, bug 5)
                 }
                 activityView.status = WorkspaceChrome.activityFinishedText(s, at: Date())
             }
@@ -1777,14 +1791,8 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
         case .process:
             navigator.setDebugProcess(session.debugProcessInfo)
         case .issues:
-            let shown = session.displayedIssues
-            activityView.errors = shown.filter { $0.severity == .error }.count
-            activityView.warnings = shown.filter { $0.severity == .warning }.count
-            let counts = navigator.issueModel.capsuleCounts(fresh: shown)
-            issueCapsule.errors = counts.errors
-            issueCapsule.warnings = counts.warnings
-            issueCapsule.failedTests = session.failedTestCount
-            navigator.setIssues(shown)
+            refreshIssueCounts()
+            navigator.setIssues(session.displayedIssues)
             refreshEditorMarks()
         case .breakpoints:
             navigator.setWatchpoints(session.watchpoints)
@@ -2660,7 +2668,11 @@ public final class WorkspaceWindowController: NSWindowController, NSToolbarDeleg
     @discardableResult
     public func showQuickHelp(url: URL, at p: Position, anchor: NSRect) async -> String? {
         // P-083 §4.1: a module named in an import (+ModuleQuickHelp.swift).
-        if let doc = moduleQuickHelp(at: p) { showModuleQuickHelp(doc, anchor: anchor); return doc.title }
+        if let doc = moduleQuickHelp(at: p) {
+            inspector.showQuickHelp(document: doc)   // the inspector too (beta 5 leftover)
+            showModuleQuickHelp(doc, anchor: anchor)
+            return doc.title
+        }
         let text = await session.hover(url, at: p)
         inspector.showQuickHelp(text, file: text == nil ? nil : await session.definition(url, at: p)?.url.path)
         // P-083: above the symbol, centred on it (QuickHelpView.swift).

@@ -162,7 +162,7 @@ extension WorkspaceShellModel {
     /// Whether a pane other than the focused one shows `path`.
     func otherPaneShows(_ path: String) -> Bool {
         let p = panes
-        return p.panes.enumerated().contains { $0.offset != p.focused && $0.element.path == path }
+        return p.panes.enumerated().contains { $0.offset != p.focused && $0.element.path == path } || otherEditorTabShows(path)
     }
 
     /// What a pane shows.
@@ -210,7 +210,7 @@ extension WorkspaceShellModel {
     /// insertion point, "No Selection" outside one or for an image; nil with
     /// no file.
     public var jumpBarLastItem: String? {
-        if editor != nil { return languageFeatures.caretSymbol?.name ?? WorkspaceChrome.jumpBarNoSymbol }
+        if editor != nil { return languageFeatures.caretSymbol?.displayName ?? WorkspaceChrome.jumpBarNoSymbol }
         return imagePath != nil ? WorkspaceChrome.jumpBarNoSymbol : nil
     }
 

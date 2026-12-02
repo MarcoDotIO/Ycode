@@ -18,6 +18,7 @@ import YcodeSyntax
         let (wc, e) = try CouncilRound2Glass3Tests().editor(text, name: name)
         wc.window?.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         e.applyPreferences()
+        CouncilRound5EditorTests.pinLegacyScroller(e)   // the measured scroll bar lane
         e.view.layoutSubtreeIfNeeded()
         return (wc, e)
     }

@@ -213,11 +213,12 @@ import Testing
 
     // MARK: P-024: the minimum and the live drag (§4.1, §4.2)
 
+    /// Fix round 2: the toolbar's floor (410) whatever the inspector.
     @Test func minimumFollowsTheInspector() throws {
         let wc = try Self.window("minimum")
         defer { wc.window?.orderOut(nil) }
         let w = try #require(wc.window)
-        #expect(w.minSize.width == 503)
+        #expect(w.minSize.width == 410)
         wc.inspectorItem.isCollapsed = true
         wc.updateToolbarState()   // as the toggle's own path does (observers wait for the next turn)
         #expect(w.minSize.width == 410, "\(w.minSize.width)")
@@ -230,7 +231,7 @@ import Testing
                                         WorkspaceWindowController.inspectorToggleID]), "\(visible)")
         wc.inspectorItem.isCollapsed = false
         wc.updateToolbarState()
-        #expect(w.minSize.width == 503)
+        #expect(w.minSize.width == 410)
     }
 
     /// A live drag: only the editor narrows until it reaches 300; then the
@@ -262,11 +263,12 @@ import Testing
             }
             print("B5FL drag (inspector \(inspectorShown)): collapsed at \(collapsedAt ?? -1) (rule \(collapse)), minimum \(w.frame.width), inspector \(wc.inspectorItem.isCollapsed ? 0 : wc.inspector.view.frame.width)")
             #expect(collapsedAt.map { abs(Double($0) - collapse) <= 5 } == true)
-            #expect(w.minSize.width == (inspectorShown ? 503 : 410))
+            #expect(w.minSize.width == 410)
             if inspectorShown {
-                // At the last width (the minimum, to 5 points) the inspector
-                // has given up its room down to ≈ 201.5 beside a 300-point editor.
-                #expect(wc.inspector.view.frame.width >= 201 && abs(wc.inspector.view.frame.width - (w.frame.width - 301)) <= 2, "\(wc.inspector.view.frame.width)")
+                // Fix round 2: past its 201.5 points the inspector collapsed,
+                // and the window went on to the toolbar's floor.
+                #expect(wc.inspectorItem.isCollapsed, "inspector \(wc.inspector.view.frame.width) at \(w.frame.width)")
+                #expect(w.frame.width <= 415, "\(w.frame.width)")
             }
             setWidth(wc, 1400)
             #expect(wc.navigatorItem.isCollapsed)

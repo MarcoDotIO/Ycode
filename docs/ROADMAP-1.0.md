@@ -472,7 +472,9 @@ The inventory (§4) states each with its options; the plan needs them by the bet
 | 10 | Developer Documentation | beta 8 (to plan beta 9) |
 | 11 | The macOS toolbar overflow gap | beta 5 (P-025) |
 | 12 | Syntax Coloring languages | beta 8 (to plan the RC) |
-| 13 | ⌘3 on Linux | beta 6 (P-050) |
+| 13 | ⌘3 on Linux — **decided 2026-11-30: Bookmarks on both**; the Linux Symbol navigator is dropped (symbol search stays in Open Quickly) | beta 6 (P-050) |
 | 14 | The capability list | beta 7 (P-099) |
 | 15 | Built-in theme editing and Notifications | beta 9 (P-146, P-151) |
+| 16 | ⌘T — **decided 2026-12-01: match the reference**. The 2026-12-01 capture showed the reference's ⌘T adds a "Start Page" tab to the in-window editor tab bar (no separate window tab bar; `editor-depth-observed.md` §4), so this means a Start Page editor tab and a tab bar shown only from two tabs | beta 6 (P-032) |
+| 17 | Show Fonts, Show Colors, Hide Others, Show All on Linux — **decided 2026-12-01: build Linux versions** (font and colour panels in OpenViews; Hide Others / Show All through the window system where it allows) | beta 6 fix round, or beta 7 if the toolkit work runs late (P-213) |
 | — | The train itself — **decided 2026-11-16: six betas (4–9) then the RC, every item in 1.0.0**; an XL item that runs late slips by name | before beta 4 starts |

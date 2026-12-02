@@ -123,8 +123,10 @@ enum ShellDriver {
                         "YCODE_IDE_PANES4", "YCODE_IDE_WINDOWS4", "YCODE_IDE_B4EDITOR", "YCODE_IDE_B4LANG",
                         "YCODE_IDE_WORKFLOWS4", "YCODE_IDE_MENUS4", "YCODE_IDE_MENUS5", "YCODE_IDE_B4POLISH",
                         "YCODE_IDE_NEWPROJECT5", "YCODE_IDE_TOOLBAR5", "YCODE_IDE_B5EDITOR2", "YCODE_IDE_FRAMES5",
-                        "YCODE_IDE_OPENVIEWS5", "YCODE_IDE_MOTION5", "YCODE_IDE_DEVICEHUB", "YCODE_IDE_POPOVERS5", "YCODE_IDE_POPOVERSFIX",
-                        "YCODE_IDE_STATES5", "YCODE_IDE_NAVIGATOR5", "YCODE_IDE_ISSUES5", "YCODE_IDE_FOLLOWUP5", "YCODE_IDE_FIXLAYOUT5"]
+                        "YCODE_IDE_OPENVIEWS5", "YCODE_IDE_MOTION5", "YCODE_IDE_DEVICEHUB", "YCODE_IDE_POPOVERS5",
+                        "YCODE_IDE_POPOVERSFIX", "YCODE_IDE_STATES5", "YCODE_IDE_NAVIGATOR5", "YCODE_IDE_ISSUES5",
+                        "YCODE_IDE_FOLLOWUP5", "YCODE_IDE_FIXLAYOUT5", "YCODE_IDE_B6TABS", "YCODE_IDE_B6TEXT",
+                        "YCODE_IDE_MOTION6", "YCODE_IDE_OVERLAYS6", "YCODE_IDE_B6EDITING", "YCODE_IDE_B6LINUX"]
         guard switches.contains(where: { env[$0] != nil }) else { return }
         await pause(0.4)
         say("backend \(OpenViewsAutomation.backendName)")
@@ -177,14 +179,18 @@ enum ShellDriver {
             await flick6Walk(app, prefix: prefix)
             OpenViewsAutomation.terminate()
         }
+        if let prefix = env["YCODE_IDE_B6TEXT"] { await b6TextWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B6Text.swift
         if let prefix = env["YCODE_IDE_B4POLISH"] { await b4PolishWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B4Polish.swift
         if let prefix = env["YCODE_IDE_NAVIGATOR5"] { await navigator5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Navigator5.swift
+        if let prefix = env["YCODE_IDE_B6LINUX"] { await b6LinuxWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B6Linux.swift
         if let prefix = env["YCODE_IDE_TEXTUNDO"] { await textUndoWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+TextUndo.swift
+        if let prefix = env["YCODE_IDE_B6EDITING"] { await b6EditingWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B6Editing.swift
         if let prefix = env["YCODE_IDE_ISSUES5"] { await issues5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Issues5.swift
         if let prefix = env["YCODE_IDE_FOLLOWUP5"] { await followup5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Followup5.swift
         if let prefix = env["YCODE_IDE_STATES5"] { await states5Walk(app, prefix: prefix) }   // ShellDriver+States5.swift
         if let prefix = env["YCODE_IDE_MOTION5"] { await motion5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Motion5.swift
         if let prefix = env["YCODE_IDE_B5EDITOR2"] { await b5Editor2Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B5Editor2.swift
+        if let prefix = env["YCODE_IDE_B6TABS"] { await b6TabsWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+B6Tabs.swift
         if let prefix = env["YCODE_IDE_B4EDITOR"] {   // ShellDriver+B4Editor.swift
             await b4EditorWalk(app, prefix: prefix)
             OpenViewsAutomation.terminate()
@@ -218,6 +224,7 @@ enum ShellDriver {
         if let prefix = env["YCODE_IDE_WINDOWS4"] { await windows4Walk(app, prefix: prefix) }   // ShellDriver+Windows4.swift
         if let prefix = env["YCODE_IDE_POPOVERS5"] { await popovers5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Popovers5.swift
         if let prefix = env["YCODE_IDE_POPOVERSFIX"] { await popoversFixWalk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+PopoversFix.swift
+        if let prefix = env["YCODE_IDE_OVERLAYS6"] { await overlays6Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Overlays6.swift
         if let prefix = env["YCODE_IDE_NEWPROJECT5"] { await newProject5Walk(app, prefix: prefix) }   // ShellDriver+NewProject5.swift
         if let prefix = env["YCODE_IDE_PARITY5"] {   // ShellDriver+Parity5.swift
             await parity5Walk(app, prefix: prefix)
@@ -245,6 +252,7 @@ enum ShellDriver {
         }
         if let prefix = env["YCODE_IDE_TOOLBAR5"] { await toolbar5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Toolbar5.swift
         if let prefix = env["YCODE_IDE_FIXLAYOUT5"] { await fixLayout5Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+FixLayout5.swift
+        if let prefix = env["YCODE_IDE_MOTION6"] { await motion6Walk(app, prefix: prefix); OpenViewsAutomation.terminate() }   // ShellDriver+Motion6.swift
         if let prefix = env["YCODE_IDE_PANES4"] {   // ShellDriver+Panes4.swift
             await panes4Walk(app, prefix: prefix)
             OpenViewsAutomation.terminate()

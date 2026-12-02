@@ -254,6 +254,7 @@ public final class SettingsWindowController: NSWindowController, NSTableViewData
         window.collectionBehavior.insert(.fullScreenNone)
         window.isMovableByWindowBackground = true
         super.init(window: window)
+        installSizeMemory()   // +SizeMemory.swift: the size kept across launches (beta 6)
         sidebar.dataSource = self
         sidebar.delegate = self
         backButton.target = self

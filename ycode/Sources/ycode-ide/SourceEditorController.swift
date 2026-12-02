@@ -106,6 +106,10 @@ final class SourceEditorController {
     private var lastClick: (time: TimeInterval, point: CGPoint, count: Int)?
     private var dragStart: (range: Range<Int>, lines: Bool)?
     private var isPressed = false
+    /// The last click in the completion list (a second click on the row accepts it).
+    private var completionClick: (row: Int, time: TimeInterval)?
+    /// The press added an insertion point: moving it does not select (P-061).
+    private var pressAddedInsertionPoint = false
 
     // Completion (sourcekit-lsp).
     struct CompletionList {
@@ -359,6 +363,7 @@ final class SourceEditorController {
 
     /// Anything the user did: the caret shows, and shows up.
     func noteActivity(reveal: Bool = true) {
+        foldsCaretMoved()   // over or into a fold (+Folding.swift)
         onActivity?()
         restartBlink()
         if reveal { revealCaret() }
@@ -458,6 +463,7 @@ final class SourceEditorController {
 
     func pointerEnded() {
         isPressed = false
+        pressAddedInsertionPoint = false
         dragStart = nil
         if let g = gutterPress {
             gutterPress = nil
@@ -494,8 +500,16 @@ final class SourceEditorController {
     private func press(_ p: CGPoint, time: TimeInterval, shift: Bool) {
         if let f = completionFrame(in: viewport) {
             if f.rect.contains(p) {
+                // A click selects the row; a second click on it (a double
+                // click) or Return accepts it, as on macOS.
                 let row = f.first + Int((p.y - f.rect.minY - 3) / f.rowHeight)
-                acceptCompletion(row)
+                if let last = completionClick, last.row == row, time - last.time < 0.5 {
+                    completionClick = nil
+                    acceptCompletion(row)
+                } else {
+                    completionClick = (row, time)
+                    selectCompletionRow(row)
+                }
                 dragStart = nil
                 return
             }
@@ -509,6 +523,14 @@ final class SourceEditorController {
         lastClick = (time, p, count)
         let o = offset(at: p)
         let b = buffer
+        // ⌃⇧-click (Ctrl+Shift on Linux) adds an insertion point (P-061).
+        if p.x >= gutterWidth, addsInsertionPoint {
+            b.addInsertionPoint(at: o)
+            pressAddedInsertionPoint = true
+            dragStart = nil
+            noteActivity(reveal: false)
+            return
+        }
         if isInRibbonColumn(p.x), !shift {
             // The ribbon's column before the code: the caret, never a
             // breakpoint (P-059, as the macOS gutter).
@@ -547,12 +569,18 @@ final class SourceEditorController {
             default:
                 b.setCaret(o)
                 dragStart = nil
+                // A click inside a placeholder selects the whole token (P-077).
+                let line = b.document.lineRange(b.document.line(containing: o))
+                if let t = Placeholders.token(containing: o - line.lowerBound, in: b.string(line)) {
+                    b.setSelection(EditorSelection(NSRange(location: t.location + line.lowerBound, length: t.length)))
+                }
             }
         }
         noteActivity(reveal: false)
     }
 
     private func drag(_ p: CGPoint) {
+        guard !pressAddedInsertionPoint else { return }
         // Past an edge the view scrolls along.
         if p.y < 0 || p.y > viewport.height || p.x < gutterWidth || p.x > viewport.width {
             let dy = p.y < 0 ? p.y : max(0, p.y - viewport.height)
@@ -588,8 +616,12 @@ final class SourceEditorController {
             scroll(x: left, y: top + CGFloat(down ? lines : -lines) * lineHeight)
         case .deleteBackward(let unit): b.deleteBackward(unit)
         case .deleteForward(let unit): b.deleteForward(unit)
-        case .newline: b.newline()
-        case .tab(let backward): b.tab(backward: backward)
+        case .newline:
+            // Return on a selected placeholder puts its text in (P-077).
+            if !acceptSelectedPlaceholder() { b.newline() }
+        case .tab(let backward):
+            // Tab and ⇧Tab go to the next or previous placeholder (P-077).
+            if !selectPlaceholder(backward: backward) { b.tab(backward: backward) }
         case .selectAll: b.selectAll()
         case .copy:
             if let s = b.copyText() { clipboard.set(s) }
@@ -602,12 +634,16 @@ final class SourceEditorController {
         case .redo: b.redo()
         case .escape:
             // Escape stays in the editor (the window would otherwise take
-            // the keyboard away): it closes the completion list or the find
-            // bar, else asks for completions.
-            if completion != nil {
+            // the keyboard away): it returns several insertion points to one
+            // (P-061), closes the completion list or the find bar. It does
+            // not ask for completions, as on macOS (L-228; Ctrl+Space does).
+            if b.hasMultipleSelections {
+                b.collapseSelections()
+                invalidate()
+            } else if completion != nil {
                 dismissCompletion()
-            } else if !onEscape() {
-                triggerCompletion(automatic: false)
+            } else {
+                _ = onEscape()
             }
             return true
         case .complete:
@@ -666,6 +702,14 @@ final class SourceEditorController {
         invalidate()
     }
 
+    /// Selects a row of the completion list (a click on it).
+    func selectCompletionRow(_ row: Int) {
+        guard var c = completion, c.shown.indices.contains(row) else { return }
+        c.selected = row
+        completion = c
+        invalidate()
+    }
+
     /// Inserts the selected completion over the word typed (one undo step).
     func acceptCompletion(_ index: Int? = nil) {
         guard let c = completion else { return }
@@ -675,8 +719,9 @@ final class SourceEditorController {
         let caret = buffer.caret
         dismissCompletion()
         buffer.breakUndoGroup()
+        // A snippet's first placeholder is selected (P-077).
         buffer.replace(NSRange(location: c.wordStart, length: caret - c.wordStart), with: item.text,
-                       selection: EditorSelection(caret: c.wordStart + item.caretOffset))
+                       selection: item.selection(insertedAt: c.wordStart), actionName: "Typing")
         buffer.breakUndoGroup()
         noteActivity()
     }
@@ -724,20 +769,11 @@ final class SourceEditorController {
 
     /// The list's frame in the editor (nil when hidden), and its first row.
     func completionFrame(in size: CGSize) -> (rect: CGRect, first: Int, rowHeight: CGFloat)? {
-        guard let c = completion else { return nil }
-        let rowH = lineHeight + 4
-        let rows = min(Self.completionRows, c.shown.count)
-        let width = min(420, max(200, size.width - 20))
-        let n = buffer.document.line(containing: c.wordStart)
-        let p = position(ofOffset: c.wordStart, line: n)
-        var x = textOrigin + p.x - left - 6
-        x = max(gutterWidth, min(x, size.width - width - 4))
-        let rowTop = lineTop(n) + CGFloat(p.row) * lineHeight - top
-        var y = rowTop + lineHeight + 2
-        let h = CGFloat(rows) * rowH + 6
-        if y + h > size.height, rowTop - h - 2 > 0 { y = rowTop - h - 2 }
-        let first = max(0, min(c.selected - rows / 2, c.shown.count - rows))
-        return (CGRect(x: x, y: y, width: width, height: h), first, rowH)
+        // P-081: the rows' part of the list (CompletionListOverlay.swift);
+        // its rows start 3 points below this rectangle's top.
+        guard let f = completionListFrame(in: size) else { return nil }
+        let inset = CGFloat(CompletionListLayout.padding) - 3
+        return (CGRect(x: f.list.minX, y: f.list.minY + inset, width: f.list.width, height: f.list.height - 2 * inset), f.first, f.rowHeight)
     }
 }
 
@@ -766,6 +802,7 @@ extension SourceEditorController: TextSurfaceClient {
 
     func surfaceHandleKey(_ e: KeyEvent) -> Bool {
         guard e.isDown else { return false }
+        if !buffer.hasMarkedText, handleFoldKey(e) { return true }   // Code Folding (+Folding.swift)
         // Keys belong to the input method while it composes (no Tab focus
         // change, no Escape); shortcuts still reach the app.
         if buffer.hasMarkedText { return !(e.modifiers.contains(.control) || e.modifiers.contains(.command)) }
@@ -798,8 +835,8 @@ extension SourceEditorController: TextSurfaceClient {
         switch command {
         case .undo: return b.canUndo && !b.isReadOnly
         case .redo: return b.canRedo && !b.isReadOnly
-        case .cut, .delete: return !b.selection.isEmpty && !b.isReadOnly
-        case .copy: return !b.selection.isEmpty
+        case .cut, .delete: return b.allSelections.contains { !$0.isEmpty } && !b.isReadOnly
+        case .copy: return b.allSelections.contains { !$0.isEmpty }
         case .paste: return !b.isReadOnly && (connection?.hasClipboardText ?? false)
         case .selectAll: return b.length > 0
         }

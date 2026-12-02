@@ -142,6 +142,17 @@ public final class InspectorAreaController: NSViewController {
     public func showQuickHelp(_ text: String?, file: String? = nil) {
         quickHelp = text
         quickHelpFile = file
+        quickHelpDocument = nil
+        if selectedIndex == 2 { select(2) }
+    }
+
+    /// A document that is not a hover (a module's Quick Help, beta 5 leftover).
+    public private(set) var quickHelpDocument: QuickHelpDocument?
+
+    public func showQuickHelp(document: QuickHelpDocument) {
+        quickHelp = document.title
+        quickHelpFile = nil
+        quickHelpDocument = document
         if selectedIndex == 2 { select(2) }
     }
 
@@ -323,7 +334,7 @@ public final class InspectorAreaController: NSViewController {
         case 1: historyInspector()
         default:
             if let q = quickHelp {
-                content.addArrangedSubview(QuickHelpView.make(QuickHelpDocument(hover: q, file: quickHelpFile)))
+                content.addArrangedSubview(QuickHelpView.make(quickHelpDocument ?? QuickHelpDocument(hover: q, file: quickHelpFile)))
             } else {
                 // §7.5: the caret is not on a symbol. reference-ui-6.md §6
                 // (I3): "No Quick Help" and the button centered, then a rule.
@@ -386,6 +397,10 @@ public final class InspectorAreaController: NSViewController {
         }
         historyRowViews = []
         guard !historyCommits.isEmpty else { showCentered("No History"); return }
+        // P-206: the rows are a table's rows (HistoryRowsAccessibility.swift).
+        let table = HistoryRowsTable()
+        content.addArrangedSubview(table)
+        table.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -Self.horizontalInsets).isActive = true
         for (i, c) in historyCommits.enumerated() {
             // reference-ui-6.md §6 (I2): author (emphasized) and subject on
             // the left; the short hash over the relative date on the right.
@@ -436,8 +451,8 @@ public final class InspectorAreaController: NSViewController {
                 button.leadingAnchor.constraint(equalTo: rowView.leadingAnchor), button.trailingAnchor.constraint(equalTo: rowView.trailingAnchor),
                 button.topAnchor.constraint(equalTo: rowView.topAnchor), button.bottomAnchor.constraint(equalTo: rowView.bottomAnchor),
             ])
-            content.addArrangedSubview(rowView)
-            rowView.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -Self.horizontalInsets).isActive = true
+            table.addRow(rowView, label: "\(c.authorName), \(c.subject)", button: button)
+            rowView.widthAnchor.constraint(equalTo: table.widthAnchor).isActive = true
             top.widthAnchor.constraint(equalTo: rowView.widthAnchor).isActive = true
             rowValues.append((c.authorName, c.subject))
         }

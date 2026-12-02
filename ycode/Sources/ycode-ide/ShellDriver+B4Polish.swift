@@ -66,7 +66,7 @@ extension ShellDriver {
         say("b4polish left: navigator \(left0) → Ctrl+0 \(left1) (pane's first button at x \(pane)) → Ctrl+1 \(navWidth())")
 
         // P-035: the band after the other navigators.
-        for c in [ShellCommand.showSourceControlNavigator, .showSymbolNavigator, .showFindNavigator, .showIssueNavigator] {
+        for c in [ShellCommand.showSourceControlNavigator, .showBookmarkNavigator, .showFindNavigator, .showIssueNavigator] {
             w.perform(c)
             await pause(0.25)
         }

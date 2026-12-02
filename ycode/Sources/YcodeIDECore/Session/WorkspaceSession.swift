@@ -72,7 +72,8 @@ public final class WorkspaceSession {
     /// the editor and the toolbar capsule show.
     public var displayedIssues: [Diagnostic] {
         let live = includeLiveIssues ? (language?.liveIssues ?? [:]).keys.sorted().flatMap { language!.liveIssues[$0]! } : []
-        return IssueMerge.merge([projectIssues, packageIssues, conflictIssues, issues], live: live, liveHiddenFiles: liveIssuesHiddenFiles)
+        return IssueMerge.merge([projectIssues, packageIssues, conflictIssues, issues], live: live.filter { !isSupersededByBuild($0) },
+                                liveHiddenFiles: liveIssuesHiddenFiles)
     }
 
     /// Files (canonical paths, `IssueMerge.canonicalPath`) whose live issues
@@ -81,7 +82,26 @@ public final class WorkspaceSession {
     public var liveIssuesHiddenFiles: Set<String> {
         Set(issues.compactMap { $0.location.map { IssueMerge.canonicalPath($0.file) } }).subtracting(issueEditState.editedSinceBuild)
     }
-    final class IssueEditState { var editedSinceBuild = Set<String>() }
+    final class IssueEditState {
+        var editedSinceBuild = Set<String>()
+        /// The file names the last build compiled, and whether it succeeded.
+        var compiledNames = Set<String>()
+        var buildSucceeded = false
+    }
+
+    /// A live issue the last build disproves (P-070, beta 6 fix round 2):
+    /// its file was compiled by that build (which reported its issues, if
+    /// it had any), or the build succeeded and the live issue is an error,
+    /// and the file was not edited since. The language server's diagnosis
+    /// of a file before it has the target's settings ("Cannot find
+    /// 'Counter' in scope" for a type in another file of the target) is
+    /// such an issue; the build that compiled the file is authoritative.
+    func isSupersededByBuild(_ d: Diagnostic) -> Bool {
+        guard let file = d.location?.file else { return false }
+        let state = issueEditState
+        guard !state.editedSinceBuild.contains(IssueMerge.canonicalPath(file)) else { return false }
+        return state.compiledNames.contains((file as NSString).lastPathComponent) || (state.buildSucceeded && d.severity == .error)
+    }
     let issueEditState = IssueEditState()
 
     /// A file was edited: its live issues show again (§5.2.2).
@@ -533,6 +553,8 @@ public final class WorkspaceSession {
         if keepsRunningApp { currentBuild?.cancel() } else { stop() }
         issues = []
         issueEditState.editedSinceBuild = []
+        issueEditState.compiledNames = []
+        issueEditState.buildSucceeded = false
         resetBuildLog()
         notify(.issues)
         let started = Date()
@@ -557,6 +579,9 @@ public final class WorkspaceSession {
         case .cancelled: p.cancelled
         }
         issues = result.issues.filter { $0.severity != .note || $0.location != nil }
+        // P-070: the files this build compiled, for the live issues it disproves.
+        issueEditState.compiledNames = IssueNavigatorModel.compiledFiles(inLog: buildLog, isPackage: model.kind == .package) ?? []
+        issueEditState.buildSucceeded = result.status == .succeeded
         notify(.issues)
         var report = BuildReport(title: p.title, date: Date(),
                                  succeeded: result.status == .succeeded, log: buildLog,

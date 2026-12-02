@@ -12,6 +12,10 @@ public final class ShellWindowRestore {
     public var firstVisibleLine: ((_ pane: Int, _ path: String) -> Int?)?
     /// Lines to scroll to when a pane first draws a file, by "pane|path".
     var pendingTopLines: [String: Int] = [:]
+    /// The window's frame now (the views set it; P-034).
+    public var windowFrame: (() -> WorkspaceUserState.WindowFrame?)?
+    /// The saved frame to put the window back to, once (the views take it).
+    public var pendingWindowFrame: WorkspaceUserState.WindowFrame?
 
     public init() {}
 
@@ -53,6 +57,11 @@ extension WorkspaceShellModel {
     public func saveWindowLayout() {
         guard let url = userStateURL else { return }
         Self.save(layout: currentEditorLayout, inspector: currentInspectorState, to: url)
+        if let f = restore.windowFrame?() {   // P-034: the window's frame too
+            var state = WorkspaceUserState.load(from: url)
+            state.windowFrame = f
+            state.save(to: url)
+        }
     }
 
     /// Writes `layout` and `inspector` into the user data at `url`, keeping its other values.
@@ -72,6 +81,7 @@ extension WorkspaceShellModel {
 
     /// Brings back the editors and inspector of `state`.
     public func restoreWindowLayout(from state: WorkspaceUserState) {
+        restore.pendingWindowFrame = state.windowFrame   // P-034 (WindowRestoreViews.swift)
         if let i = state.inspector {
             isInspectorShown = i.isShown
             languageFeatures.inspectorTab = ShellLanguageFeatures.InspectorTab(rawValue: i.tab(clampedTo: 3)) ?? .file

@@ -378,9 +378,15 @@ import YcodeSyntax
 
     @Test func keyBindings() {
         #expect(EditorKeyBindings.command(.left, []) == .move(.character, forward: false, extending: false))
-        #expect(EditorKeyBindings.command(.right, [.primary, .shift]) == .move(.word, forward: true, extending: true))
+        // ⌥ by word, ⌘ (Ctrl) to the line's end, as the macOS editor (P-077).
+        #expect(EditorKeyBindings.command(.right, [.alt, .shift]) == .move(.word, forward: true, extending: true))
+        #expect(EditorKeyBindings.command(.right, [.primary, .shift]) == .move(.hardLine, forward: true, extending: true))
+        #expect(EditorKeyBindings.command(.left, [.primary]) == .move(.hardLine, forward: false, extending: false))
+        #expect(EditorKeyBindings.command(.left, [.primary, .alt]) == nil)   // ⌥⌘← Fold, the menu's
         #expect(EditorKeyBindings.command(.end, [.primary]) == .move(.document, forward: true, extending: false))
-        #expect(EditorKeyBindings.command(.backspace, [.primary]) == .deleteBackward(.word))
+        #expect(EditorKeyBindings.command(.backspace, [.alt]) == .deleteBackward(.word))
+        #expect(EditorKeyBindings.command(.backspace, [.primary]) == .deleteBackward(.hardLine))
+        #expect(EditorKeyBindings.command(.delete, [.alt]) == .deleteForward(.word))
         #expect(EditorKeyBindings.command(.character("z"), [.primary]) == .undo)
         #expect(EditorKeyBindings.command(.character("z"), [.primary, .shift]) == .redo)
         // Ctrl+Y is Debug ▸ Deactivate Breakpoints (⌘Y), not Redo.

@@ -115,7 +115,13 @@ import YcodeBuild
                                      replacement: "internal")
         wc.session.packageIssues = [Diagnostic(severity: .error, message: "use internal", location: .init(file: model, line: 2, column: 5), fixIts: [fixIt])]
         #expect(g.marks.issues[2] == .error && g.marks.fixable == [2])
+        // The line's tint spans the number column (P-072); without the
+        // annotations shown the gutter is unchanged: no glyph of its own.
+        #expect(try render() != before)
+        wc.editor.textView.showsIssues = false
+        g.needsDisplay = true
         #expect(try render() == before)
+        wc.editor.textView.showsIssues = true
 
         // The fix-it is offered from the annotation, right of the code.
         let r = try #require(wc.editor.textView.lineRect(2))

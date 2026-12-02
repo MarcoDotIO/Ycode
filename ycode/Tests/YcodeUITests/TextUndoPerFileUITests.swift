@@ -157,13 +157,14 @@ import YcodeProject
         #expect(first.fileURL?.path == a && undoItemEnabled(first))
         #expect(commandZ(wc, first))
         #expect(first.text == aText && second.text == aText && third.text == disk(s, "Nav/Helpers.swift"))
-        // A pane that made entries of the file shows another one: an entry
-        // applies to the text of the editor that made it, so the file's
-        // history goes with that pane (its text stays).
+        // A pane that made steps of the file shows another one: the steps
+        // are the file's (B6-EDITING), so the other pane still undoes them.
         type(" // four", in: second)
         wc.open(path: b, line: nil, in: second)
         #expect(second.fileURL?.path == b && !undoItemEnabled(second))
-        #expect(first.text.contains(" // four") && !undoItemEnabled(first))
+        #expect(first.text.contains(" // four") && undoItemEnabled(first))
+        #expect(commandZ(wc, first))
+        #expect(!first.text.contains(" // four") && first.text == aText)
     }
 
     @Test func theNavigatorKeepsTheWindowsHistoryAndADragMoveKeepsTheFiles() throws {

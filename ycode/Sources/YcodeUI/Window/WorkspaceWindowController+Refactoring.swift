@@ -114,7 +114,120 @@ extension WorkspaceWindowController {
         contentViewController?.presentAsSheet(sheet)
     }
 
-    @objc public func renameSymbol(_ sender: Any?) { Task { await beginRename() } }
+    /// Refactor ▸ Rename…: the rename mode over the editor area (P-085).
+    @objc public func renameSymbol(_ sender: Any?) { Task { await beginRenameMode() } }
+
+    // MARK: Rename mode (P-085)
+
+    /// The rename mode shown over the editor area, if any.
+    public var renameModeView: RenameModeView? {
+        // In rename mode's own tab (spec §5; B6-TABS), on its editor.
+        editorArea.allEditors.lazy.compactMap { e in e.view.subviews.compactMap { $0 as? RenameModeView }.first }.first
+    }
+
+    /// Opens the rename mode for the symbol at the caret: the server's
+    /// occurrences (its rename to the same name, else its references) and
+    /// the name in comments, strings and other files of the workspace, as
+    /// excerpts under the scope toggles. Returns the mode (shown in one
+    /// frame once it is ready).
+    @discardableResult
+    public func beginRenameMode() async -> RenameMode? {
+        guard let (url, p) = caretLocation, let language = session.language else { NSSound.beep(); return nil }
+        // Review S3: the editor the rename started in, and its text then.
+        // The awaits below let the user switch tabs or edit: everything is
+        // read from this editor, and a change of its file or text cancels.
+        let origin = editor
+        try? origin.save()
+        let revision = origin.text
+        func unchanged() -> Bool { origin.fileURL?.standardizedFileURL == url.standardizedFileURL && origin.text == revision }
+        guard let r = try? await language.client.prepareRename(url, at: p), unchanged() else { NSSound.beep(); return nil }
+        let index = origin.textView.lineIndex
+        let length = (revision as NSString).length
+        let a = min(index.offset(of: r.start), length), b = min(index.offset(of: r.end), length)
+        // Fix round bug 4: a function's placeholder is its compound name
+        // ("greet(times:)"); its occurrences spell the base name.
+        let rangeText = b > a ? (revision as NSString).substring(with: NSRange(location: a, length: b - a)) : ""
+        let (name, compound) = RenameMode.names(placeholder: r.placeholder, rangeText: rangeText)
+        var open: [String: String] = [:]
+        for e in allEditors { if let u = e.fileURL { open[u.standardizedFileURL.path] = e.text } }
+        let root = session.model.root
+        let opened = open
+        let texts = await Task.detached { RenameMode.workspaceTexts(root: root, override: opened) }.value
+        var code: [String: [NSRange]] = [:]
+        if let same = try? await language.client.rename(url, at: p, to: compound) {
+            code = RenameMode.codeRanges(same, texts: texts, baseName: name)
+        }
+        if code.isEmpty, let refs = try? await language.client.references(url, at: p) {
+            code = RenameMode.codeRanges(refs, texts: texts, baseName: name)
+        }
+        if code.isEmpty, let path = origin.fileURL?.standardizedFileURL.path, let text = open[path] {
+            // The server has nothing yet (still indexing): the name's code
+            // occurrences in this file.
+            code[path] = RenameMode.codeWordRanges(of: name, in: text, fileName: (path as NSString).lastPathComponent)
+        }
+        var mode = RenameMode(oldName: name, code: code, files: texts)
+        mode.compoundName = compound
+        mode.symbolPath = url.standardizedFileURL.path
+        mode.symbolOffset = a
+        // A project's file references are not rewritten: only a package's
+        // files are renamed (as the File inspector's Name does).
+        if session.model.kind != .package { mode.occurrences.removeAll { $0.scope == .fileNames } }
+        guard unchanged() else { NSSound.beep(); return nil }   // S3: edited or replaced while the server worked
+        renameState = (url, p, name)
+        if window?.isVisible == true { showRenameMode(mode) }
+        return mode
+    }
+
+    /// Shows `mode` over the editor area, the name field selected.
+    @discardableResult
+    public func showRenameMode(_ mode: RenameMode) -> RenameModeView {
+        renameModeView?.removeFromSuperview()
+        let v = RenameModeView(mode: mode)
+        v.onCancel = { [weak self] in self?.endRenameMode() }
+        v.onRename = { [weak self] m in Task { await self?.applyRenameMode(m) } }
+        // Its own editor tab, titled with a pencil and the file's name (spec §5; B6-TABS).
+        // The mode's own file (review S3), not whichever editor is current now.
+        let host = editorArea.openRenameTab(file: mode.symbolPath.map { URL(fileURLWithPath: $0) } ?? editor.fileURL).view
+        v.frame = host.bounds
+        v.autoresizingMask = [.width, .height]
+        host.addSubview(v, positioned: .above, relativeTo: nil)
+        v.focusName()   // §5: the name, selected, in place in its line
+        return v
+    }
+
+    /// Cancel: the editor again, nothing changed.
+    public func endRenameMode() {
+        renameModeView?.removeFromSuperview()
+        editorArea.closeRenameTab()   // the tab goes with the mode (B6-TABS)
+        renameState = nil
+        window?.makeFirstResponder(editor.textView)
+    }
+
+    /// Rename: the server renames the code (when Code is included), the
+    /// included comments, strings and other files change as text (one edit
+    /// per file with the code's), then a package's file is renamed.
+    @discardableResult
+    public func applyRenameMode(_ mode: RenameMode) async -> [URL] {
+        let state = renameState
+        endRenameMode()
+        var changes: [URL: [TextEdit]] = [:]
+        if mode.included.contains(.code), let (url, p, _) = state, let language = session.language,
+           let edit = try? await language.client.rename(url, at: p, to: RenameMode.serverName(mode.newName, compound: mode.compoundName ?? mode.oldName)) {
+            for (u, e) in edit.changes where mode.includesFile(u) { changes[u.standardizedFileURL, default: []] += e }
+        }
+        for (path, edits) in mode.textEdits {
+            guard let text = mode.texts[path] else { continue }
+            let index = LineIndex(text)
+            changes[URL(fileURLWithPath: path).standardizedFileURL, default: []] += edits.map {
+                TextEdit(start: index.position(at: $0.range.location), end: index.position(at: NSMaxRange($0.range)), newText: $0.newText)
+            }
+        }
+        let changed = applyWorkspaceEdit(WorkspaceEdit(changes: changes))
+        for f in mode.fileRenames {
+            renameFromInspector(URL(fileURLWithPath: f.from), to: (f.to as NSString).lastPathComponent)
+        }
+        return changed
+    }
 
     // MARK: References, call hierarchy, original source
 

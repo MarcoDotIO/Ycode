@@ -19,8 +19,11 @@ Ycode module: `YcodeUI` (`EditorAreaController`, `NavigationHistory`,
   navigator's selected file) add a tab.
 - The window opens with nothing selected: an empty editor whose jump bar
   reads "No Selection" (reference-ui.md §2).
-- File ▸ New ▸ Tab (⌘T): a new tab after the current one, showing the
-  same file.
+- File ▸ New ▸ Tab (⌘T): a new tab titled "Start Page" in the editor's
+  in-window tab bar, showing a focused Open Quickly field and Recent Files
+  (`editor-depth-observed.md` §3–§4; owner decision 16, 2026-12-01). The
+  tab bar appears only once a second tab exists. Duplicate Editor Tab and
+  Open in New Tab also add tabs.
 - File ▸ Close Tab (⌘W): closes the tab; with one tab it closes the
   window.
 - Navigate ▸ Show Previous Tab (⇧⌘[) / Show Next Tab (⇧⌘]): wrap around

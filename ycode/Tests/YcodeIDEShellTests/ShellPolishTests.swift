@@ -48,10 +48,11 @@ import YcodeIDECore
                                       Preferences(defaults: UserDefaults(suiteName: "ycode-polish-\(UUID().uuidString)")!)).isEmpty)
     }
 
-    @Test func theSymbolNavigatorHasItsOwnSelectorButton() {
+    /// Decision 13 (P-050): ⌘3 is the Bookmark navigator, as on macOS.
+    @Test func theThirdPlaceIsTheBookmarkNavigator() {
         let b = ShellNavigator.selectorButtons
         #expect(b.count == 9)
-        #expect(b[2].symbol == "list.bullet.indent" && b[2].toolTip == "Show the Symbol navigator" && b[2].title == "Symbols")
+        #expect(b[2].symbol == "bookmark" && b[2].toolTip == "Show the Bookmark navigator" && b[2].title == "Bookmarks")
         #expect(b[0].symbol == "folder" && b[0].toolTip == "Show the Project navigator")
         #expect(b[3].toolTip == "Show the Find navigator")
     }

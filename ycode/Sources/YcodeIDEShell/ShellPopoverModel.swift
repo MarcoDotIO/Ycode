@@ -272,7 +272,7 @@ extension WorkspaceShellModel {
     /// take the keys the field takes).
     public var overlayHasKeyboard: Bool {
         isJumpToLineShown || popovers.quickActions != nil || popovers.quickNewProject != nil || popovers.chooser != nil
-            || popovers.newScheme != nil || openQuickly.isShown
+            || popovers.newScheme != nil || openQuickly.isShown || languageFeatures.renameMode != nil   // P-085
     }
 
     /// Closes every palette and the chooser (one is shown at a time).

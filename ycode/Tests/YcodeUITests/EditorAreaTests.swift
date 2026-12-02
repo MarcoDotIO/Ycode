@@ -57,7 +57,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
 
         // ⌘T: a new tab showing the Start Page (Settings ▸ Navigation ▸ New
         // Editor Tabs Open With, reference-ui-5.md §9.2); ⇧⌘[ / ⇧⌘] switch.
-        wc.newTab(nil)
+        wc.newEditorTab()
         #expect(wc.editorArea.tabs.count == 2 && wc.editor !== first && wc.editor.fileURL == nil && wc.editor.emptyView != nil)
         wc.open(path: a, line: nil)
         #expect(wc.editorArea.tabTitles == ["B.swift", "A.swift"])   // P-062: with the extension

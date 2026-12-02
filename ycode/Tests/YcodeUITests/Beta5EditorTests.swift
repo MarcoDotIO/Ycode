@@ -40,7 +40,7 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     func width(_ e: SourceEditorController, in wc: WorkspaceWindowController) -> CGFloat { e.view.frame.width }
 
     /// P-066: File ▸ Close "<file>" in a split empties only the focused
-    /// pane, which keeps its half of the split and shows "No Editor"; the
+    /// pane, which keeps its half of the split and shows the Start Page; the
     /// assistant with no counterpart takes half the editor area too. A pane
     /// left alone shows the lone editor's start page again.
     @Test func closeEditorInASplitShowsNoEditor() throws {
@@ -64,12 +64,11 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
         settle(wc)
         let emptied = tab.editors[1], other = tab.editors[0]
         #expect(tab.editors.count == 2, "the pane stays")
-        #expect(emptied.fileURL == nil && emptied.noEditorPlaceholder?.label.stringValue == "No Editor" && emptied.emptyView == nil)
+        // Fix round 2 (P-066): the emptied pane shows the Start Page (its
+        // Open Quickly field and Recent Files), not "No Editor".
+        #expect(emptied.fileURL == nil && emptied.noEditorPlaceholder == nil && emptied.emptyView != nil)
         #expect(other.fileURL?.lastPathComponent == "main.swift" && other.noEditorPlaceholder == nil)
         #expect(tab.editors.allSatisfy { abs(width($0, in: wc) - area / 2) <= 1.5 }, "\(tab.editors.map { width($0, in: wc) })")
-        let label = try #require(emptied.noEditorPlaceholder?.label)
-        let centre = label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY), to: emptied.view)
-        #expect(abs(centre.x - emptied.view.bounds.midX) <= 1)
         shot(wc, "mac-p066-close-in-split.png")
 
         // The other pane closed: the lone editor's start page.

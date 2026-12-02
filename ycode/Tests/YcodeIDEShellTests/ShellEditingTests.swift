@@ -281,9 +281,9 @@ import YcodeSyntax
         #expect(m.findBar.isShown && !m.findBar.showsReplace)
         m.findBar.query = "one"
         m.findBar.refresh()
-        #expect(m.findBar.matches.count == 3 && m.findBar.countText == "1 of 3" && b.selection == EditorSelection(anchor: 0, head: 3))
+        #expect(m.findBar.matches.count == 3 && m.findBar.countText == "3 matches" && b.selection == EditorSelection(anchor: 0, head: 3))
         m.perform(.findNext)
-        #expect(b.selection == EditorSelection(anchor: 8, head: 11) && m.findBar.countText == "2 of 3")
+        #expect(b.selection == EditorSelection(anchor: 8, head: 11) && m.findBar.current == 1 && m.findBar.countText == "3 matches")
         m.perform(.findNext)
         m.perform(.findNext)
         #expect(b.selection == EditorSelection(anchor: 0, head: 3))
@@ -291,7 +291,7 @@ import YcodeSyntax
         #expect(b.selection == EditorSelection(anchor: 18, head: 21))
         m.findBar.query = "absent"
         m.findBar.refresh()
-        #expect(m.findBar.countText == "No matches")
+        #expect(m.findBar.countText == "0 matches")
     }
 
     @Test func replaceAndReplaceAllAreUndoable() throws {

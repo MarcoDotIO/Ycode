@@ -140,12 +140,23 @@ public protocol PlatformWindow: AnyObject {
     /// The usable size of the window's display in points (the largest size
     /// the window can take), when the window system tells.
     var usableDisplaySize: CGSize? { get }
+    /// B6-OPENVIEWS: the smallest size the user can resize the window to
+    /// (points); a window smaller than that grows to it.
+    func setMinimumSize(_ size: CGSize)
+    /// B6-OPENVIEWS round 2: moves the window (`screenOrigin`'s
+    /// coordinates). Wayland lets no client place its windows: ignored there.
+    func setScreenOrigin(_ origin: CGPoint)
+    /// Shows a minimised window again (Show All).
+    func restoreFromMinimized()
 }
 
 extension PlatformWindow {
     public var screenOrigin: CGPoint? { nil }
     public var popupArea: CGRect? { nil }
     public var usableDisplaySize: CGSize? { nil }
+    public func setMinimumSize(_ size: CGSize) {}
+    public func setScreenOrigin(_ origin: CGPoint) {}
+    public func restoreFromMinimized() {}
 }
 
 /// The window-state operations of client-side decorations (the close,
@@ -189,6 +200,27 @@ public protocol PlatformBackend: AnyObject {
     var settings: PlatformSettings { get }
     /// Releases the window system.
     func shutdown()
+    /// B6-OPENVIEWS: the pointer's shape over the app's windows.
+    func setCursor(_ cursor: PlatformCursor)
+}
+
+/// The pointer's shapes (B6-OPENVIEWS; the desktop's own cursor theme draws
+/// them: no artwork of ours).
+public enum PlatformCursor: Sendable, Hashable {
+    case arrow
+    case iBeam
+    case pointingHand
+    /// A divider between columns (left–right arrows).
+    case resizeLeftRight
+    /// A divider between rows (up–down arrows).
+    case resizeUpDown
+    case crosshair
+    case move
+    case notAllowed
+}
+
+extension PlatformBackend {
+    public func setCursor(_ cursor: PlatformCursor) {}
 }
 
 /// Errors of the platform layer.
@@ -212,14 +244,14 @@ public enum PlatformError: Error, CustomStringConvertible {
 public enum Platform {
     public static func makeDefaultBackend() -> any PlatformBackend {
         let choice = ProcessInfo.processInfo.environment["OV_PLATFORM"]?.lowercased()
-        if choice == "headless" { return HeadlessBackend() }
+        if choice == "headless" { return HeadlessBackend(followsWallClock: true) }
         do {
             return try SDLBackend()
         } catch {
             if choice == "sdl" {
                 FileHandle.standardError.write(Data("OVPlatform: \(error)\n".utf8))
             }
-            return HeadlessBackend()
+            return HeadlessBackend(followsWallClock: true)
         }
     }
 }

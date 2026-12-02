@@ -47,6 +47,8 @@ final class SplitPanesState: @unchecked Sendable {
     var fixedLimits: [(min: CGFloat, ideal: CGFloat, max: CGFloat)?] = []
     /// Panes that are kept (suspended) but not shown.
     var hidden: Set<Int> = []
+    /// Round 2 (`splitViewPositions`): told the panes' lengths when a drag ends.
+    var onCommit: (([CGFloat]) -> Void)?
 
     func dividerThickness(_ k: Int) -> CGFloat {
         hidden.contains(k) || hidden.contains(k + 1) ? 0 : Self.dividerThickness
@@ -117,7 +119,13 @@ final class SplitPanesState: @unchecked Sendable {
         if let last = limits.lastIndex(where: { !$0.max.isFinite }), last != k, last != k + 1 { chosen[last] = nil } else {
             chosen[lengths.count - 1] = nil
         }
-        if ended { dragStart = nil }
+        if ended {
+            dragStart = nil
+            var l = start
+            l[k] = a
+            l[k + 1] = b
+            onCommit?(l)
+        }
         node?.setNeedsLayout()
     }
 }
@@ -181,22 +189,27 @@ struct SplitPanesBehavior: NodeBehavior {
     }
 }
 
-/// A divider between panes: a hairline with an 8-point drag band.
+/// A divider between panes: a hairline with an 8-point drag band. The band
+/// takes presses before the panes it overlaps (B6-OPENVIEWS, L-147: half of
+/// it lay under the next pane, which took the press), and the pointer shows
+/// the resize arrows over it.
 struct SplitDivider: View {
     let axis: Axis
     let index: Int
     let state: SplitPanesState
     @Environment(\.colorScheme) private var scheme
+    @Environment(\._splitDividerColor) private var color
 
     var body: some View {
         let palette = ControlPalette(scheme)
         let band = SplitPanesState.dividerBand
         let s = state, k = index
-        Rectangle().fill(palette.separator)
+        Rectangle().fill(color ?? palette.separator)
             .overlay {
                 Rectangle().fill(Color.clear)
                     .frame(width: axis == .horizontal ? band : nil, height: axis == .vertical ? band : nil)
                     .contentShape(Rectangle())
+                    .pointerStyle(axis == .horizontal ? .columnResize : .rowResize)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { v in s.drag(divider: k, by: axis == .horizontal ? v.translation.width : v.translation.height, ended: false) }
                         .onEnded { v in s.drag(divider: k, by: axis == .horizontal ? v.translation.width : v.translation.height, ended: true) })
@@ -226,11 +239,25 @@ struct SplitPanes: View, PrimitiveView {
         s.fixedLimits = fixedLimits
         s.hidden = hidden
         var items: [(AnyHashable, any View)] = []
+        let ownsPositions = node.environment._splitPositions != nil
         for (i, p) in panes.enumerated() {
-            items.append(p)
+            // The positions binding is this split view's, not its panes' splits'.
+            items.append(ownsPositions ? (p.0, AnyView(p.1).environment(\._splitPositions, nil)) : p)
             if i < panes.count - 1 { items.append((AnyHashable("divider \(i)"), SplitDivider(axis: axis, index: i, state: s))) }
         }
-        if s.chosen.count != panes.count { s.chosen = Array(repeating: nil, count: panes.count) }
+        if s.chosen.count != panes.count {
+            s.chosen = Array(repeating: nil, count: panes.count)
+            // Round 2: saved lengths for this many panes come back.
+            if let saved = node.environment._splitPositions?.wrappedValue, saved.count == panes.count, saved.allSatisfy({ $0 > 0 }) {
+                s.chosen = saved.map { Optional($0) }
+                s.chosen[panes.count - 1] = nil
+            }
+        }
+        if let binding = node.environment._splitPositions {
+            s.onCommit = { l in binding.wrappedValue = l }
+        } else {
+            s.onCommit = nil
+        }
         node.reconcileChildren(items, transaction: transaction)
         // Hidden panes keep their state (suspended, 06 §2.1's rule).
         for (i, c) in node.children.enumerated() {
@@ -253,6 +280,48 @@ struct SplitPanes: View, PrimitiveView {
 
 extension SplitPanes: GraphInputComparable {
     nonisolated func _isGraphInputEqual(to other: Any) -> Bool { false }
+}
+
+extension SplitPanes: ChildHitOrdering {
+    /// The dividers' bands first, then the panes (topmost last, as usual).
+    func _hitOrder(_ children: [ViewNode]) -> [ViewNode] {
+        let dividers = children.enumerated().filter { $0.offset % 2 == 1 }.map(\.element)
+        let panes = children.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+        return dividers + panes.reversed()
+    }
+}
+
+private enum SplitDividerColorKey: EnvironmentKey { static let defaultValue: Color? = nil }
+private enum SplitPositionsKey: EnvironmentKey { static let defaultValue: Binding<[CGFloat]>? = nil }
+
+extension EnvironmentValues {
+    var _splitDividerColor: Color? {
+        get { self[SplitDividerColorKey.self] }
+        set { self[SplitDividerColorKey.self] = newValue }
+    }
+
+    var _splitPositions: Binding<[CGFloat]>? {
+        get { self[SplitPositionsKey.self] }
+        set { self[SplitPositionsKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// OpenViews (not SwiftUI API): the colour of the 1-point dividers of
+    /// the split views inside this view (default: the separator colour).
+    public func splitDividerColor(_ color: Color?) -> some View {
+        environment(\._splitDividerColor, color)
+    }
+
+    /// OpenViews (not SwiftUI API; round 2, for window restoration): the
+    /// split view's pane lengths along its axis. A drag writes them when it
+    /// ends; a split view built with as many panes as `positions` holds
+    /// starts at them (the last pane takes the rest). Put it on the split
+    /// view itself (it applies to the split views inside, so nest one per
+    /// split).
+    public func splitViewPositions(_ positions: Binding<[CGFloat]>) -> some View {
+        environment(\._splitPositions, positions)
+    }
 }
 
 @MainActor

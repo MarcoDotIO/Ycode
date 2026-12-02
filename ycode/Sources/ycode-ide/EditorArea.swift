@@ -27,10 +27,13 @@ struct EditorArea: View {
     /// The editor panes (EditorPanes.swift), then the debug bar.
     @ViewBuilder var sourceEditor: some View {
         VStack(spacing: 0) {
+            // The capsule tab bar with two or more tabs, or when shown (EditorTabs.swift, P-063).
+            if model.editorTabs.isBarVisible { EditorTabStrip(model: model) }
             EditorPanesView(model: model)
             DebugBar(model: model)
         }
         .shellTarget("editor")
+        .modifier(WindowFrameRestore(model: model))   // WindowRestoreViews.swift (P-034)
     }
 }
 
@@ -49,6 +52,8 @@ struct JumpBar: View {
     var isActive = true
     var closable = false
     @Environment(\.colorScheme) private var scheme
+    /// ⌃1–⌃6's triggers for this bar's menus.
+    @State private var triggers = JumpBarMenuTriggers()
 
     var path: String? { pane.map(\.path) ?? model.document?.path }
     var isFocusedPane: Bool { pane.map { model.panes.isFocused($0) } ?? true }
@@ -69,10 +74,10 @@ struct JumpBar: View {
                 .shellTarget("jump bar close")
             }
             // Ycode's grid, 13 × 13 at 13 in (round 10, row 247; JumpBarLeading).
-            JumpBarGridGlyph()
+            // Its menu: Related Items (P-076, JumpBarMenus.swift).
+            RelatedItemsButton(model: model, trigger: triggers.relatedItems)
                 .padding(.leading, closable ? CGFloat(JumpBarPaneLayout.gridX - JumpBarPaneLayout.closeX - JumpBarPaneLayout.closeWidth) - 2
                     : CGFloat(JumpBarLeading.gridX) - 6)
-                .help("Navigate to Related Items")
             if !closable, path != nil {
                 // With a file: the 1 × 12 divider at 35, the path's ink from 49.
                 JumpBarDividerLine()
@@ -92,17 +97,28 @@ struct JumpBar: View {
                 // and in a pane without focus what it showed last.
                 let focusedLast = isFocusedPane && (model.editor != nil || model.imagePath != nil)
                 let lastTitle = isFocusedPane ? nil : pane?.symbolTitle
+                // Each segment is a menu (P-074): the path's, then the
+                // symbol's with its tile and argument labels (P-075).
                 JumpBarPathView(components: model.jumpPath(for: path), isActive: isActive,
-                                edited: path.map { model.editedPaths.contains($0) } ?? false, background: palette.background.color,
+                                edited: false, background: palette.background.color,
                                 last: {
                                     if focusedLast, model.editor != nil {
-                                        DocumentItemsMenu(model: model, isActive: isActive)
+                                        JumpBarSymbolMenu(model: model, isActive: isActive, trigger: triggers.documentItems)
                                     } else {
                                         Text(verbatim: lastTitle ?? WorkspaceChrome.jumpBarNoSymbol).font(ShellFonts.small)
                                             .foregroundStyle(isActive ? c.label : c.secondaryLabel).lineLimit(1).fixedSize()
                                             .shellTarget("jump bar symbol")
                                     }
-                                }, hasLast: focusedLast || lastTitle != nil, fileName: path.map { ($0 as NSString).lastPathComponent })
+                                }, hasLast: focusedLast || lastTitle != nil, fileName: path.map { ($0 as NSString).lastPathComponent },
+                                segmentMenu: { i in path.map { model.jumpBarSegmentMenu(i, path: $0) } ?? [.noItems] },
+                                choose: { a in
+                                    if let pane, !isFocusedPane { model.focusPane(pane.id) }
+                                    model.performJumpBarAction(a)
+                                },
+                                segmentTrigger: { [triggers] i in
+                                    let n = path.map { model.jumpPath(for: $0).count } ?? 0
+                                    return i == 0 ? triggers.topLevel : (i == n - 1 ? triggers.groupFiles : nil)
+                                })
             } else {
                 // No file open: a 1-point divider after the grid button, then
                 // "No Selection" in the bar's text colour from 47.5 in
@@ -129,6 +145,11 @@ struct JumpBar: View {
         // The toolbar's edge: the band's first line (the AppKit window's
         // scroll-edge line under the toolbar).
         .overlay(alignment: .top) { Hairline(color: c.separator) }
+        // ⌃1–⌃6: the focused bar opens the asked menu as a click does.
+        .onChange(of: model.jumpBarMenuRequests.last?.serial) { _, _ in
+            guard isFocusedPane, let k = model.jumpBarMenuRequests.last?.kind else { return }
+            triggers.trigger(k).open()
+        }
         .shellTarget(pane == nil || isFocusedPane ? "jump bar" : "jump bar \(pane?.id ?? 0)")
     }
 }
@@ -277,8 +298,7 @@ struct CaretPositionLabel: View {
         let _ = c.redraw.tick
         #endif
         return Canvas { ctx, size in
-            let b = c.buffer
-            let t = Text(verbatim: "Line: \(b.caretLine + 1)  Col: \(b.caretColumn + 1)")
+            let t = Text(verbatim: c.positionText)   // "3 selected ranges" with several (P-061)
                 .font(ShellFonts.small).tracking(ShellFonts.smallTracking).foregroundStyle(color)
             ctx.draw(t, at: CGPoint(x: size.width, y: size.height / 2), anchor: .trailing)
         }

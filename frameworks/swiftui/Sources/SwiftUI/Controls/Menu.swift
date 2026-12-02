@@ -262,6 +262,7 @@ public struct Menu<Label: View, Content: View>: View {
     @Environment(\._inCommandHost) private var inCommandHost
     @Environment(\._desktopChrome) private var desktop
     @Environment(\._menuOffset) private var menuOffset
+    @Environment(\._menuTrigger) private var trigger
     /// The button style around the menu (`.menuStyle(.button)` draws its
     /// button with it, as SwiftUI's `ButtonMenuStyle` does).
     @Environment(\._buttonStyle) private var ambientButtonStyle
@@ -298,7 +299,8 @@ public struct Menu<Label: View, Content: View>: View {
     @ViewBuilder
     private var control: some View {
         let services = services, ref = ref, box = box
-        let popup = AnyView(content)
+        // A trigger reaches this menu only, not the menus inside it.
+        let popup = AnyView(content.environment(\._menuTrigger, nil))
         let expanded = $isExpanded
         // P-217 (L-222): on a desktop, a menu that is a picker's choices
         // (a pop-up button built as a menu) opens over its chosen row.
@@ -310,6 +312,9 @@ public struct Menu<Label: View, Content: View>: View {
                       onDismiss: { if expanded.wrappedValue { expanded.wrappedValue = false } }, content: popup)
             if box.isOpen && inMenu { expanded.wrappedValue = true }
         }
+        // B6-OPENVIEWS round 2: `menuTrigger(_:)` opens it from code.
+        // swiftlint:disable:next redundant_discardable_let - a statement inside a view builder must be a declaration
+        let _ = trigger?.connect(open: { if !box.isOpen { open() } }, close: { box.handle?.dismiss() }, isOpen: { box.isOpen })
         if inMenu {
             MenuRow(label: label, checked: false, trailing: AnyView(Image(systemName: "chevron.right").imageScale(.small)),
                     isDestructive: false, action: open, closes: false,
@@ -336,11 +341,44 @@ public struct Menu<Label: View, Content: View>: View {
 }
 
 private enum MenuOffsetKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
+private enum MenuTriggerKey: EnvironmentKey { static let defaultValue: MenuTrigger? = nil }
+
+/// Opens a `Menu` from code (B6-OPENVIEWS round 2, for B6-TABS: ⌃1–⌃6 open
+/// the jump bar's menus on Linux). OpenViews API, not SwiftUI's. Keep one
+/// per menu (in `@State` or a model) and attach it with `menuTrigger(_:)`;
+/// `open()` opens the menu as a click on its button does (below the
+/// button, the keyboard in the menu), once the menu has been laid out.
+@MainActor
+public final class MenuTrigger {
+    private var openAction: (@MainActor () -> Void)?
+    private var closeAction: (@MainActor () -> Void)?
+    private var isOpenProbe: (@MainActor () -> Bool)?
+
+    public init() {}
+
+    /// Opens the menu (nothing when it is open or not shown).
+    public func open() { openAction?() }
+    public func close() { closeAction?() }
+    public var isOpen: Bool { isOpenProbe?() ?? false }
+    /// The menu is in a window (its button has been built).
+    public var isConnected: Bool { openAction != nil }
+
+    func connect(open: @escaping @MainActor () -> Void, close: @escaping @MainActor () -> Void, isOpen: @escaping @MainActor () -> Bool) {
+        openAction = open
+        closeAction = close
+        isOpenProbe = isOpen
+    }
+}
 
 extension EnvironmentValues {
     package var _menuOffset: CGFloat? {
         get { self[MenuOffsetKey.self] }
         set { self[MenuOffsetKey.self] = newValue }
+    }
+
+    var _menuTrigger: MenuTrigger? {
+        get { self[MenuTriggerKey.self] }
+        set { self[MenuTriggerKey.self] = newValue }
     }
 }
 
@@ -348,6 +386,10 @@ extension View {
     /// OpenViews (not SwiftUI API; asked by B5-NEWPROJECT): the gap between
     /// a `Menu`'s button and its menu when it opens below it (4 by default).
     public func _menuOffset(_ gap: CGFloat) -> some View { environment(\._menuOffset, gap) }
+
+    /// OpenViews (not SwiftUI API): lets `trigger` open the `Menu` this
+    /// modifier is on (or the one inside it).
+    public func menuTrigger(_ trigger: MenuTrigger) -> some View { environment(\._menuTrigger, trigger) }
 }
 
 /// P-217: the chosen row of a menu whose content is a picker's choices

@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import YcodeIDECore
 
 /// The toolbar's right group and the Adjust Editor Options menu
@@ -242,13 +243,44 @@ extension WorkspaceWindowController {
         // width puts the right group's items in "»" at fixed widths.
         let forced = Set(ToolbarOverflow.forcedOut(content: toolbarContentWidth).map(\.rawValue))
         activityView.reservedWidth = 0
-        let steps = ToolbarFit.steps(activityNatural: activityView.naturalWidth, forced: forced)
+        // Beta 6: the editor modes fold into one pop-up first (§2), at once
+        // below the content width that folds them.
+        let foldByContent = ToolbarOverflow.editorModesFold(content: toolbarContentWidth)
+        var steps = ToolbarFit.steps(activityNatural: activityView.naturalWidth, forced: forced, foldModes: foldByContent)
+        if Self.fittingInResize {
+            // Inside the window's own frame change the editor modes' view is
+            // not swapped (AppKit lays the toolbar out around this call): the
+            // steps keep the fold as it is, and a fit on the next turn folds
+            // or unfolds it (`setEditorModesFolded`).
+            let folded = editorModesAreFolded
+            steps = steps.map { f in
+                var g = f
+                if !g.editorModesInOverflow { g.editorModesFolded = folded }
+                return g
+            }
+            steps = steps.enumerated().filter { $0.offset == 0 || $0.element != steps[$0.offset - 1] }.map(\.element)
+            if foldByContent != folded { toolbarControls.fitNeedsUnstick = true }
+        }
         defer {
             // The editor modes are left to the fit: sent by force, the "»"
             // they leave for takes Editor Options' room too.
             forceOverflow(forced.subtracting([ToolbarFit.editorModesItem]), frame: frame)
             settleFit(frame: frame)
-            updateOverflowMenuForms(only: Set(overflowedToolbarItems))
+            // P-201: a live resize rebuilds the "»" entries only when the set
+            // of items in "»" changes (the scheme's entry lists every run
+            // destination); the full fit at the resize's end rebuilds them.
+            let out = Set(overflowedToolbarItems)
+            if !isLiveToolbarFit || out != lastOverflowFormItems { updateOverflowMenuForms(only: out) }
+            lastOverflowFormItems = out
+        }
+        // P-201 (beta 6): during a live resize each frame starts from the
+        // step the last frame took and moves only as far as the room asks
+        // (one or two layouts of the title bar, not every step from the
+        // first), without the subtitle's 2-point refinement; the full fit
+        // runs once when the resize ends (`noteLiveResizeEnd`).
+        if isLiveToolbarFit, let k = liveFit(steps, fits: fits) {
+            toolbarControls.fit = steps[k]
+            return
         }
         for (k, f) in steps.enumerated() where fits(f) {
             // The refining probes lay out the whole frame, twice after a
@@ -273,6 +305,57 @@ extension WorkspaceWindowController {
         // overflow by visibility priority.
         toolbarControls.fit = steps.last ?? ToolbarFit()
         apply(toolbarControls.fit)
+    }
+
+    /// Whether the fit takes the live resize's short path (tests set
+    /// `liveToolbarFitOverride`).
+    var isLiveToolbarFit: Bool { Self.liveToolbarFitOverride ?? (window?.inLiveResize ?? false) }
+    nonisolated(unsafe) static var liveToolbarFitOverride: Bool?
+
+    /// The items whose "»" entries were built last.
+    private var lastOverflowFormItems: Set<String> {
+        get { objc_getAssociatedObject(self, &Self.formItemsKey) as? Set<String> ?? [] }
+        set { objc_setAssociatedObject(self, &Self.formItemsKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+    nonisolated(unsafe) private static var formItemsKey = 0
+
+    /// The window's width at the last live fit (narrowing tries no wider step).
+    private var lastLiveFitWidth: CGFloat {
+        get { (objc_getAssociatedObject(self, &Self.liveWidthKey) as? NSNumber).map { CGFloat($0.doubleValue) } ?? .infinity }
+        set { objc_setAssociatedObject(self, &Self.liveWidthKey, NSNumber(value: Double(newValue)), .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+    nonisolated(unsafe) private static var liveWidthKey = 0
+
+    /// The live resize's fit: the step nearest the last one taken that
+    /// fits, looking wider first (the window may be growing), then tighter.
+    /// nil when the last fit is not one of `steps` (the first frame).
+    func liveFit(_ steps: [ToolbarFit], fits: (ToolbarFit) -> Bool) -> Int? {
+        let last = toolbarControls.fit
+        func sameStage(_ f: ToolbarFit) -> Bool {
+            f.editorModesFolded == last.editorModesFolded && f.editorModesInOverflow == last.editorModesInOverflow
+                && f.schemeGlyphsOnly == last.schemeGlyphsOnly && f.forcedOverflow == last.forcedOverflow
+        }
+        // The last step, or the first of its stage whose cap is no wider
+        // than the last refined one.
+        guard let start = steps.firstIndex(where: { sameStage($0) && ($0.activityWidth ?? .infinity) <= (last.activityWidth ?? .infinity) })
+                ?? steps.lastIndex(where: sameStage) else { return nil }
+        var k = start
+        // Narrowing (or the same width): the room only shrinks, so no wider
+        // step is tried.
+        let width = window?.frame.width ?? 0
+        let widening = width > lastLiveFitWidth + 0.5
+        lastLiveFitWidth = width
+        if widening, k > 0, fits(steps[k - 1]) {
+            k -= 1
+            while k > 0, fits(steps[k - 1]) { k -= 1 }
+            _ = fits(steps[k])
+            return k
+        }
+        while k < steps.count {
+            if fits(steps[k]) { return k }
+            k += 1
+        }
+        return nil
     }
 
     /// The toolbar's content section: the window less the navigator's
@@ -306,7 +389,9 @@ extension WorkspaceWindowController {
         while !accepted(), tries < 40 {
             let cap = f.activityWidth ?? activityView.naturalWidth
             guard cap > ToolbarFit.activityMinimum else { break }
-            f.activityWidth = max(ToolbarFit.activityMinimum, cap - 2)
+            // During a live resize in 12-point steps (P-201: up to 40 layouts a
+            // frame in 2-point ones); the full fit at its end refines to 2.
+            f.activityWidth = max(ToolbarFit.activityMinimum, cap - (isLiveToolbarFit ? 12 : 2))
             apply(f)
             frame.layoutSubtreeIfNeeded()
             tries += 1
@@ -425,6 +510,7 @@ extension WorkspaceWindowController {
     }
 
     func apply(_ f: ToolbarFit) {
+        setEditorModesFolded(f.editorModesFolded && !f.editorModesInOverflow)   // +EditorModeFold.swift (beta 6)
         setSchemeGlyphsOnly(f.schemeGlyphsOnly)
         // The issue capsule shows its symbols only with the scheme's glyphs
         // (editor-area.md G.4, G.8).
@@ -471,6 +557,7 @@ extension WorkspaceWindowController {
     /// current one checked; Navigators with the shown pane checked.
     func updateEditorModesPullDown() {
         updateOverflowMenuForms(only: [Self.editorModesID.rawValue, Self.leftPanesID.rawValue])
+        refreshFoldedEditorModes()   // +EditorModeFold.swift (beta 6)
     }
 
     func editorModesMenuItem() -> NSMenuItem {

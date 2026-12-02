@@ -15,8 +15,8 @@ import OVPlatform
 //   file, quickhelp-popover (⌥-click), quickhelp-inspector (⌥⌘3),
 //   jump-definition (Ctrl-click), document-items (the jump bar's
 //   symbol), references, callers, menu-navigate, menu-refactor,
-//   rename-sheet, rename-preview, rename-applied, symbols (⌘3),
-//   symbols-opened, symbols-filtered
+//   rename-sheet, rename-preview, rename-applied, symbols (Open Quickly),
+//   symbols-opened
 //
 // YCODE_IDE_LSP_FILE names the file to start in (default main.swift) and
 // YCODE_IDE_LSP_SYMBOL the symbol to work on there (default greet);
@@ -161,23 +161,16 @@ enum LanguageDriver {
         say("lsp: occurrences of \(newName)( after rename: \(renamed.joined(separator: " ")) edited=\(w.editedPaths.count)")
         _ = w.saveAll()
 
-        // The Symbol navigator (⌘3): the files' declarations, then filtered.
-        await ShellDriver.click("selector 2")
-        for _ in 0..<40 where w.symbols.rows.isEmpty { await pause(0.25) }
+        // Symbol search is Open Quickly's (decision 13: ⌘3 is the Bookmark
+        // navigator; the Linux Symbol navigator is gone).
+        w.showOpenQuickly()
+        await w.openQuickly.indexIdle()
+        w.openQuickly.query = "greetAll"
+        await pause(0.3)
         await shot("symbols")
-        if let row = w.symbols.rows.first(where: { $0.title == "greetAll" }) {
-            await ShellDriver.click("symbol row \(row.title)")
-        }
+        say("lsp: symbols \(w.openQuickly.results.filter { $0.kind == .symbol }.map(\.title).joined(separator: " | "))")
+        if w.openQuickly.selected != nil { w.openQuicklySelected() }
         await shot("symbols-opened")
-        if let field = ShellDriver.frame("symbol filter") {
-            await OpenViewsAutomation.click(at: CGPoint(x: field.midX, y: field.midY))
-            await pause(0.2)
-            OpenViewsAutomation.type("gre")
-            await pause(0.3)
-        }
-        await w.symbols.serverQuerySettled()
-        await shot("symbols-filtered")
-        say("lsp: symbols \(w.symbols.rows.map { String(repeating: " ", count: $0.level) + $0.title }.joined(separator: " | "))")
     }
 
     /// The model's language state, for the log.
@@ -186,7 +179,7 @@ enum LanguageDriver {
         return "lsp[popover=\(f.popover?.document.title ?? "none") inspector=\(f.inspectorHelp?.title ?? "none") tab=\(f.inspectorTab) "
             + "rename=\(f.rename?.oldName ?? "none") preview=\(f.renamePreview?.summary ?? "none") highlights=\(f.highlights.count) "
             + "results=\"\(w.findResultsTitle ?? "")\" notice=\"\(f.notice ?? "")\" symbol=\(f.caretSymbol?.name ?? "none") "
-            + "symbolRows=\(w.symbols.rows.count) filter=\"\(w.symbols.filterText)\"]"
+            + "bookmarks=\(w.bookmarks.all.count)]"
     }
 
     /// The first whole-word occurrence of `name` in the open file.

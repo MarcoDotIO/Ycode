@@ -72,6 +72,8 @@ struct NavigatorFilterBar: View {
         .padding(.top, 4)
         // The filter is remembered once the field is left.
         .onChange(of: fieldFocused) { _, on in if !on { model.noteFilterRecent(navigator) } }
+        // View ▸ Navigators ▸ Filter in Navigator (P-213): the field takes the keyboard.
+        .task(id: model.menuCoverage.filterFocusCount) { if model.menuCoverage.filterFocusCount > 0, !isPlaceholder { fieldFocused = true } }
     }
 
     /// The options pull-down: the lines in a circle and a chevron 1.5 after
@@ -120,6 +122,8 @@ struct NavigatorFilterBar: View {
             ProjectRowMenuItems(model: model, entries: ProjectRowMenu.addMenu, rows: [], kind: .project)   // ProjectNavigatorViews.swift
         case .breakpoints?:
             BreakpointAddMenuItems(model: model)   // DebugEditors.swift
+        case .bookmarks?:
+            BookmarkAddMenuItems(model: model)   // BookmarkNavigatorView.swift
         case .sourceControl?:
             Button("Commit…") { model.perform(.scmCommit) }.disabled(!model.isEnabled(.scmCommit))
             Button("Refresh File Status") { model.perform(.scmRefresh) }.disabled(!model.isEnabled(.scmRefresh))

@@ -107,8 +107,9 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
         // The gutter drew at the text's new position.
         #expect(open.drawn == open.now)
         // Escape in the field: the bar closes, the editor has the keyboard.
-        let fieldEditor = try #require(wc.window?.fieldEditor(true, for: ed.findBar.queryField) as? NSTextView)
-        #expect(wc.window?.firstResponder === fieldEditor)
+        // The bar's own field editor (B6 fix round, bug 2).
+        let fieldEditor = try #require(wc.window?.firstResponder as? NSTextView)
+        #expect(fieldEditor === ed.findBar.fieldEditor)
         fieldEditor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
         for _ in 0..<4 { pump() }
         shot(wc, "mac-find-3-escape.png")

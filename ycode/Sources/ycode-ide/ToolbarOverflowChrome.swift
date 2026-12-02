@@ -36,16 +36,22 @@ struct CenterToolbar: View {
     }
 
     /// Every stage, from nothing given up to the tightest.
+    /// Beta 6: the editor-mode group folds into one Editor Mode pop-up
+    /// first (`window-layout.md` §2, `ToolbarFit.editorModesFolded`).
     static let stages: [Stage] = {
         let modes = ToolbarFit(editorModesInOverflow: true, schemeGlyphsOnly: true)
-        var out = [Stage(fit: ToolbarFit()), Stage(fit: ToolbarFit(schemeGlyphsOnly: true)), Stage(fit: modes), Stage(fit: modes, truncates: true)]
+        var out = [Stage(fit: ToolbarFit()), Stage(fit: ToolbarFit(editorModesFolded: true)),
+                   Stage(fit: ToolbarFit(schemeGlyphsOnly: true, editorModesFolded: true)), Stage(fit: modes), Stage(fit: modes, truncates: true)]
         for n in 1...leaving.count { out.append(Stage(fit: modes, truncates: true, out: Array(leaving.prefix(n)))) }
         return out
     }()
 
-    /// The band's width: the content section (council round 12,
-    /// `window-layout.md` §2.3).
-    @State private var bandWidth: CGFloat = 0
+    /// The first stage the band's width (the content section, council
+    /// round 12, `window-layout.md` §2.3) allows. P-201 (beta 6): the stage,
+    /// not the width, is the state, so a live resize re-evaluates the row's
+    /// views only when the stage changes (the width in the state re-ran
+    /// every row's body on every frame: ≈ 17 of a frame's 55 ms on the x86).
+    @State private var firstStage = 0
 
     /// The first stage the content section allows: the items
     /// `ToolbarOverflow.forcedOut` puts in "»" for a band `width` wide are
@@ -55,13 +61,15 @@ struct CenterToolbar: View {
         guard width > 0 else { return 0 }
         let forced = ToolbarOverflow.forcedOut(content: Double(width))
         let rest = forced.filter { $0 != .editorModes }.count
-        if rest > 0 { return min(stages.count - 1, 3 + rest) }
-        return forced.isEmpty ? 0 : 2
+        if rest > 0 { return min(stages.count - 1, 4 + rest) }
+        if !forced.isEmpty { return 3 }
+        // The content section folds the editor modes (§2: 1350 with both shown).
+        return ToolbarOverflow.editorModesFold(content: Double(width)) ? 1 : 0
     }
 
     var body: some View {
         let s = Self.stages
-        let m = Self.minimumStage(width: bandWidth)
+        let m = firstStage
         let k = { (i: Int) in max(i, m) }
         // One candidate per stage (ViewThatFits takes the first that fits);
         // the stages the content section rules out stand for the first it allows.
@@ -77,9 +85,10 @@ struct CenterToolbar: View {
             row(s[k(8)], index: k(8))
             row(s[k(9)], index: k(9))
             row(s[k(10)], index: k(10))
+            row(s[k(11)], index: k(11))
         }
         .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bandWidth = $0 }
+        .onGeometryChange(for: Int.self) { Self.minimumStage(width: $0.size.width) } action: { firstStage = $0 }
         .frame(height: CGFloat(WorkspaceChrome.toolbarHeight))
     }
 
@@ -129,7 +138,10 @@ struct CenterToolbar: View {
                 ToolbarOverflowMenu(model: model, app: app, items: overflow, target: "tb overflow \(index)")
                     .padding(.leading, CGFloat(WorkspaceChrome.overflowCapsuleGap))   // row 218
             }
-            if !fit.editorModesInOverflow {
+            if !fit.editorModesInOverflow, fit.editorModesFolded {
+                EditorModeFoldedMenu(model: model)
+                    .padding(.leading, 8)
+            } else if !fit.editorModesInOverflow {
                 GlassSegments(segments: [
                     .init(symbol: modes.symbols[0], help: modes.toolTips[0], isOn: model.previewCanvas.isModeOn, isEnabled: model.isEnabled(.toggleCanvas),
                           target: "tb canvas") { model.perform(.toggleCanvas) },
@@ -256,8 +268,11 @@ struct ToolbarOverflowMenu: View {
 
     var body: some View {
         let c = ShellColors(scheme)
+        // The reference's rows (`window-layout.md` §2.1, §2.4): each half of
+        // a joined item has its own row (beta 6).
+        let rows = ToolbarOverflow.rows(for: items, navigatorShown: model.isNavigatorShown, assistantShown: model.isAssistantPaneShown)
         Menu {
-            ForEach(items, id: \.self) { OverflowEntry(model: model, item: $0) }
+            ForEach(rows, id: \.action) { OverflowRowView(model: model, row: $0) }
         } label: {
             Text(verbatim: "\u{00BB}").font(.system(size: 17)).foregroundStyle(c.toolbarIcon)
                 .frame(width: CGFloat(WorkspaceChrome.toolbarItemHeight), height: CGFloat(WorkspaceChrome.toolbarItemHeight))
@@ -270,47 +285,39 @@ struct ToolbarOverflowMenu: View {
     }
 }
 
-/// One entry of the "»" menu.
-struct OverflowEntry: View {
+/// One row of the "»" menu (`ToolbarOverflow.Row`): its glyph and title,
+/// a sub-menu where the reference has one, enabled as its toolbar control.
+struct OverflowRowView: View {
     var model: WorkspaceShellModel
-    var item: ToolbarOverflow.Item
-    @Environment(\.colorScheme) private var scheme
+    var row: ToolbarOverflow.Row
 
     var body: some View {
-        let e = ToolbarOverflow.entry(item)
-        let segments = ToolbarOverflow.segments(item)
-        switch item {
-        case .leftPanes:
-            Menu {
-                row(segments[0], on: model.isNavigatorShown && !model.assistant.isShown) { model.showLeftPane(assistant: false) }
-                row(segments[1], on: model.isAssistantPaneShown) { model.showLeftPane(assistant: true) }
-            } label: { Label(e.title, systemImage: e.symbol) }
+        let segments = ToolbarOverflow.segments(.editorModes)
+        switch row.action {
+        case .navigators:
+            Button { model.showLeftPane(assistant: false) } label: { label }
+        case .codingAssistant:
+            Button { model.showLeftPane(assistant: true) } label: { label }
         case .run:
-            Menu {
-                RunHoldMenuItems(model: model)
-                Divider()
-                Button { model.perform(.stop) } label: { Label("Stop", systemImage: WorkspaceChrome.runStop.symbols[1]) }
-                    .disabled(!model.isEnabled(.stop))
-            } label: { Label(e.title, systemImage: e.symbol) }
-        case .history:
-            Menu {
-                row(segments[0]) { model.perform(.goBack) }.disabled(!model.canGoBack)
-                row(segments[1]) { model.perform(.goForward) }.disabled(!model.canGoForward)
-            } label: { Label(e.title, systemImage: e.symbol) }
+            Menu { RunHoldMenuItems(model: model) } label: { label }
+        case .stop:
+            Button { model.perform(.stop) } label: { label }.disabled(!model.isEnabled(.stop))
+        case .goBack:
+            Button { model.perform(.goBack) } label: { label }.disabled(!model.canGoBack)
+        case .goForward:
+            Button { model.perform(.goForward) } label: { label }.disabled(!model.canGoForward)
         case .activity:
-            Button {} label: {
-                HStack(spacing: 6) {
-                    YcodeSmallMark(size: 16)
-                    Text(verbatim: e.title)
-                }
-            }
-            .disabled(true)
+            Button {} label: { Text(verbatim: row.title) }.disabled(true)
         case .newConversation:
-            Button { model.perform(.newConversation) } label: { Label(e.title, systemImage: e.symbol) }
-                .disabled(!model.isEnabled(.newConversation))
+            Button { model.perform(.newConversation) } label: { label }.disabled(!model.isEnabled(.newConversation))
+        case .nextConversation:
+            Button { model.perform(.jumpToNextActiveConversation) } label: { label }
+                .disabled(!model.isEnabled(.jumpToNextActiveConversation))
         case .scheme:
-            // No glyph, as the reference's Scheme and Destination entries.
-            Menu(e.title) { OverflowSchemeItems(model: model) }
+            // No glyph, as the reference's Scheme and Destination rows.
+            Menu(row.title) { OverflowSchemeItems(model: model) }
+        case .destination:
+            Menu(row.title) { OverflowDestinationItems(model: model) }
         case .issues:
             // The outlined warning triangle (`window-layout.md` §2.4); a row per kind with its count.
             let parts = model.issueSummary.parts
@@ -318,48 +325,90 @@ struct OverflowEntry: View {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, p in
                     Button { model.showNavigator(.issues) } label: { Label(ToolbarOverflow.issueRow(p.kind, count: p.count), systemImage: p.kind.symbol) }
                 }
-            } label: { Label(e.title, systemImage: e.symbol) }
+            } label: { label }
         case .addEditor:
-            Menu { AddEditorMenuItems(model: model) } label: { Label(e.title, systemImage: e.symbol) }   // EditorOptionsMenu.swift
+            Menu { AddEditorMenuItems(model: model) } label: { label }   // EditorOptionsMenu.swift
         case .editorOptions:
             Menu {
                 EditorOptionsMenuItems(model: model, revision: ShellPreferences.shared.revision)   // EditorOptionsMenu.swift
-            } label: { Label(e.title, systemImage: e.symbol) }
-        case .editorModes:
-            Menu {
-                row(segments[0], on: model.previewCanvas.isModeOn) { model.perform(.toggleCanvas) }.disabled(!model.isEnabled(.toggleCanvas))
-                row(segments[1]) {}.disabled(true)
-                row(segments[2]) {}.disabled(true)
-            } label: { Label(e.title, systemImage: e.symbol) }
-        case .inspectorToggle:
-            EmptyView()
+            } label: { label }
+        case .editorMode:
+            Menu { EditorModeMenuItems(model: model, segments: segments) } label: { label }
         }
     }
 
-    /// A segment's row: its glyph and title, checked when `on`.
+    @ViewBuilder var label: some View {
+        if row.symbol.isEmpty { Text(verbatim: row.title) } else { Label(row.title, systemImage: row.symbol) }
+    }
+}
+
+/// The editor modes as menu rows (the "»" menu's Editor Mode › and the
+/// folded pop-up): each with its glyph, the current one checked.
+struct EditorModeMenuItems: View {
+    var model: WorkspaceShellModel
+    var segments: [(title: String, symbol: String)]
+
+    var body: some View {
+        row(segments[0], on: model.previewCanvas.isModeOn) { model.perform(.toggleCanvas) }.disabled(!model.isEnabled(.toggleCanvas))
+        row(segments[1]) {}.disabled(true)
+        row(segments[2]) {}.disabled(true)
+    }
+
     func row(_ s: (title: String, symbol: String), on: Bool = false, action: @escaping () -> Void) -> some View {
         Toggle(isOn: Binding(get: { on }, set: { _ in action() })) { Label(s.title, systemImage: s.symbol) }
     }
 }
 
-/// The scheme entry's rows: the schemes (the current one checked), then
-/// the run destinations under their heading, as the AppKit menu.
-struct OverflowSchemeItems: View {
+/// The editor-mode group folded into one pop-up (`window-layout.md` §2:
+/// the first thing that gives way): the current mode's glyph with up/down
+/// chevrons in a glass capsule; its menu lists the modes.
+struct EditorModeFoldedMenu: View {
     var model: WorkspaceShellModel
     @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let c = ShellColors(scheme)
+        let active: Int? = model.previewCanvas.isModeOn ? 0 : nil
+        Menu {
+            EditorModeMenuItems(model: model, segments: ToolbarOverflow.segments(.editorModes))
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: ToolbarOverflow.foldedModeSymbol(activeMode: active)).font(.system(size: 15))
+                Image(systemName: ToolbarOverflow.foldedChevronSymbol).font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(c.toolbarIcon)
+            .padding(.horizontal, 10)
+            .frame(height: CGFloat(WorkspaceChrome.toolbarItemHeight))
+            .background { GlassCapsule(fill: c.capsuleFill) }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Editor Mode")
+        .accessibilityLabel("Editor Mode")
+        .shellTarget("tb editor mode folded")
+    }
+}
+
+/// The Scheme row's sub-menu: the schemes, the current one checked.
+struct OverflowSchemeItems: View {
+    var model: WorkspaceShellModel
 
     var body: some View {
         ForEach(model.schemes, id: \.self) { s in
             Toggle(s, isOn: Binding(get: { model.scheme == s }, set: { if $0 { model.scheme = s } }))
         }
+    }
+}
+
+/// The Destination row's sub-menu: the run destinations, the current one
+/// checked.
+struct OverflowDestinationItems: View {
+    var model: WorkspaceShellModel
+
+    var body: some View {
         let all = model.session.model.destinationGroups.flatMap(\.destinations)
-        if !all.isEmpty {
-            Divider()
-            Text(verbatim: ToolbarOverflow.destinationsHeading).font(.system(size: 11, weight: .semibold)).foregroundStyle(ShellColors(scheme).secondaryLabel)
-                .padding(.horizontal, 12).padding(.top, 2)
-            ForEach(Array(all.enumerated()), id: \.offset) { _, d in
-                Toggle(d.name, isOn: Binding(get: { model.destination == d }, set: { if $0 { model.destination = d } }))
-            }
+        ForEach(Array(all.enumerated()), id: \.offset) { _, d in
+            Toggle(d.name, isOn: Binding(get: { model.destination == d }, set: { if $0 { model.destination = d } }))
         }
     }
 }

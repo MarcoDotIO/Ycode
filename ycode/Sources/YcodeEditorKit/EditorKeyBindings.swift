@@ -31,27 +31,32 @@ public struct EditorKeyModifiers: OptionSet, Sendable {
     public static let alt = EditorKeyModifiers(rawValue: 4)
 }
 
-/// The Linux desktop's text editing keys (OpenViews' text fields use the same):
-/// Ctrl+arrows by word, Ctrl+Home and End for the document, Ctrl+Backspace and
-/// Delete by word, Ctrl+A/C/X/V/Z, Ctrl+Shift+Z redo, and the older
-/// Ctrl+Insert, Shift+Insert and Shift+Delete. Ctrl+Y is not the editor's:
-/// it is ⌘Y, Debug ▸ Deactivate Breakpoints, so it goes on to the menu bar.
+/// The editor's keys, as the macOS editor's (P-077, one to one): ⌥ (Alt)
+/// moves and deletes by word, ⌘ (`primary`: Ctrl on Linux) to the line's
+/// start or end; Home and End keep the line (with Ctrl, the document).
+/// Ctrl with ↑ or ↓, and Ctrl+Alt with ← or →, go on to the menu bar
+/// (⌃⇧↑ Select Column Up, ⌥⌘← Fold: on Linux ⌃ and ⌘ are both Ctrl). Ctrl+A/C/X/V/Z, Ctrl+Shift+Z redo, and
+/// the older Ctrl+Insert, Shift+Insert and Shift+Delete. Ctrl+Y is not the
+/// editor's: it is ⌘Y, Debug ▸ Deactivate Breakpoints, so it goes on to the
+/// menu bar.
 public enum EditorKeyBindings {
     public static func command(_ key: EditorKey, _ m: EditorKeyModifiers) -> EditorKeyCommand? {
-        let shift = m.contains(.shift), primary = m.contains(.primary)
+        let shift = m.contains(.shift), primary = m.contains(.primary), alt = m.contains(.alt)
+        // ← and → by character, by word (⌥) or to the line's end (⌘).
+        let across: EditorMovement? = primary && alt ? nil : alt ? .word : primary ? .hardLine : .character
         switch key {
-        case .left: return .move(primary ? .word : .character, forward: false, extending: shift)
-        case .right: return .move(primary ? .word : .character, forward: true, extending: shift)
-        case .up: return primary ? nil : .moveVertically(lines: -1, extending: shift)
-        case .down: return primary ? nil : .moveVertically(lines: 1, extending: shift)
+        case .left: return across.map { .move($0, forward: false, extending: shift) }
+        case .right: return across.map { .move($0, forward: true, extending: shift) }
+        case .up: return primary || alt ? nil : .moveVertically(lines: -1, extending: shift)
+        case .down: return primary || alt ? nil : .moveVertically(lines: 1, extending: shift)
         case .home: return .move(primary ? .document : .line, forward: false, extending: shift)
         case .end: return .move(primary ? .document : .line, forward: true, extending: shift)
         case .pageUp: return .page(down: false, extending: shift)
         case .pageDown: return .page(down: true, extending: shift)
-        case .backspace: return .deleteBackward(primary ? .word : .character)
+        case .backspace: return across.map { .deleteBackward($0) }
         case .delete:
-            if shift, !primary { return .cut }
-            return .deleteForward(primary ? .word : .character)
+            if shift, !primary, !alt { return .cut }
+            return across.map { .deleteForward($0) }
         case .enter: return primary ? nil : .newline
         case .tab: return primary ? nil : .tab(backward: shift)
         case .escape: return .escape

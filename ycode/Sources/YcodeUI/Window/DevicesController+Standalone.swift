@@ -13,7 +13,7 @@ extension DevicesController {
     /// Sets the hub up as `WorkspaceWindowController.configureYcodeRemoteDevice`
     /// does, without a workspace session. `ssh` replaces the ssh program (tests).
     public func configureStandalone(defaults: UserDefaults = Preferences.shared.defaults, ssh: String? = nil,
-                                    simctl: SimctlDeviceControl? = SimctlDeviceControl()) {
+                                    simctl: SimctlDeviceControl? = .thisMac()) {
         simctlControl = simctl
         let settings = RemoteSimulatorSettings.load(defaults)
         guard settings.isConfigured else { return }

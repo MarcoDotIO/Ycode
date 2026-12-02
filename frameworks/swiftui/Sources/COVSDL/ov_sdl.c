@@ -126,6 +126,9 @@ const OVSDLAPI *ov_sdl_load(const char *path, char *error, size_t error_len) {
     OV_RESOLVE(MaximizeWindow);
     OV_RESOLVE(RestoreWindow);
     OV_RESOLVE(SetWindowFullscreen);
+    OV_RESOLVE(CreateSystemCursor);
+    OV_RESOLVE(SetCursor);
+    OV_RESOLVE(DestroyCursor);
     ov_loaded = 1;
     return &ov_api;
 }

@@ -37,12 +37,26 @@ public struct EditorSelection: Equatable, Hashable, Sendable {
 /// (`revision`), and views that should follow coarse changes (unsaved or not)
 /// follow the shell's model, so typing does not update the window's views.
 public final class EditorBuffer {
-    public let document: SyntaxDocument
+    /// The text and its colors (made again when the coloring language
+    /// changes, `setColoringLanguage`).
+    public private(set) var document: SyntaxDocument
+    /// The language the file's name gives (Editor ▸ Syntax Coloring ▸
+    /// Default for File Type).
+    public let fileLanguage: SyntaxLanguage
+    /// Editor ▸ Syntax Coloring's choice; nil: the file's own language.
+    public private(set) var coloringOverride: SyntaxLanguage?
     /// Changes with every change of the text or selection (views read it).
     public private(set) var revision = 0
-    /// Changes with every change of the text.
+    /// Changes with every change of the text (and of its coloring language).
     public private(set) var textRevision = 0
     public private(set) var selection = EditorSelection(caret: 0)
+    /// The other selections or insertion points besides `selection`, in
+    /// text order (P-061: ⌃⇧-click adds insertion points; Select Column
+    /// Up / Down, Split Selection By Lines and Edit All in Scope make
+    /// several). Empty: the ordinary single selection. Typing and deleting
+    /// edit at each as one undo step; Escape, a click or moving the caret
+    /// returns to one (EditorBuffer+Selections.swift).
+    public internal(set) var otherSelections: [EditorSelection] = []
     /// Uncommitted input-method text shown at the selection; not in the text.
     public private(set) var markedText = ""
     /// The cursor within `markedText` (Characters).
@@ -59,6 +73,9 @@ public final class EditorBuffer {
     public private(set) var pendingClosers: Set<Int> = []
     /// The x the caret keeps while it moves vertically.
     var goalX: CGFloat?
+    /// The x each of several insertion points keeps while they move
+    /// vertically, with the selections they were left at.
+    var multipleGoals: (selections: [EditorSelection], xs: [CGFloat])?
 
     private struct Edit {
         var location: Int
@@ -72,6 +89,11 @@ public final class EditorBuffer {
         var selectionAfter: EditorSelection
         var stateBefore: Int
         var stateAfter: Int
+        /// The other selections before and after (several insertion points).
+        var othersBefore: [EditorSelection] = []
+        var othersAfter: [EditorSelection] = []
+        /// What Edit ▸ Undo names it ("Typing", "Paste", …; empty: plain "Undo").
+        var name = ""
     }
 
     enum EditKind: Equatable { case typing, deleteBackward, deleteForward, other }
@@ -96,7 +118,28 @@ public final class EditorBuffer {
         var lines = 1
         if language == .swift { for u in text.utf8 where u == 10 { lines += 1 } }
         document = SyntaxDocument(text: text, language: language, usesParser: lines <= Self.parserLineLimit, deferParse: deferParse)
+        fileLanguage = language
         self.typingOptions = typingOptions
+    }
+
+    // MARK: Syntax coloring
+
+    /// Editor ▸ Syntax Coloring: colors (and edits, with its typing rules)
+    /// the text as `language`; nil goes back to the file's own language
+    /// (Default for File Type), `.plain` is None. The text, selections,
+    /// saved state and undo history stay; the parser pass, when the new
+    /// language has one, follows `refineHighlighting()`.
+    public func setColoringLanguage(_ language: SyntaxLanguage?) {
+        let target = language ?? fileLanguage
+        coloringOverride = language
+        guard target != document.language else { return }
+        let text = document.text
+        var lines = 1
+        if target == .swift { for u in text.utf8 where u == 10 { lines += 1 } }
+        document = SyntaxDocument(text: text, language: target, usesParser: lines <= Self.parserLineLimit, deferParse: true)
+        pendingClosers = []
+        textRevision &+= 1   // views that cache colors by the text's revision draw again
+        touch()
     }
 
     // MARK: Reading
@@ -112,6 +155,21 @@ public final class EditorBuffer {
     public var hasMarkedText: Bool { !markedText.isEmpty }
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
+    /// The last step's name as Edit ▸ Undo shows it, as the macOS editor's
+    /// text view names its steps: "Typing" for typed text, Return, Tab and
+    /// Delete Backward; "Paste"; "Cut"; a command's own name ("Comment
+    /// Selection", "Move Line Up", …); empty for the rest (Delete Forward,
+    /// Edit ▸ Delete). Nil with nothing to undo.
+    public var undoActionName: String? { undoStack.last?.name }
+    public var redoActionName: String? { redoStack.last?.name }
+    /// "Undo Typing", "Undo" (no name), as the macOS menu item reads.
+    public var undoMenuTitle: String { Self.menuTitle("Undo", undoActionName) }
+    public var redoMenuTitle: String { Self.menuTitle("Redo", redoActionName) }
+
+    static func menuTitle(_ verb: String, _ name: String?) -> String {
+        guard let name, !name.isEmpty else { return verb }
+        return verb + " " + name
+    }
     /// Whether the text differs from the last saved (or loaded) state.
     public var isDirty: Bool { savedState != state }
     public var selectedText: String { string(selection.range) }
@@ -140,8 +198,9 @@ public final class EditorBuffer {
 
     public func setSelection(_ s: EditorSelection) {
         let c = EditorSelection(anchor: normalized(s.anchor), head: normalized(s.head))
-        if c != selection { openKind = nil }
+        if c != selection || !otherSelections.isEmpty { openKind = nil }
         selection = c
+        otherSelections = []
         goalX = nil
         dropClosersOffCaretLine()
         touch()
@@ -161,14 +220,14 @@ public final class EditorBuffer {
     private func touch() { revision &+= 1 }
 
     /// Replaces `range` as one edit of kind `kind` and selects `after`.
-    func apply(_ range: NSRange, _ replacement: String, selection after: EditorSelection, kind: EditKind) {
+    func apply(_ range: NSRange, _ replacement: String, selection after: EditorSelection, kind: EditKind, name: String? = nil) {
         guard !isReadOnly else { return }
         let loc = min(max(range.location, 0), length)
         let len = min(max(range.length, 0), length - loc)
         let removed = Array(document.units[loc..<(loc + len)])
         let inserted = Array(replacement.utf16)
         if removed == inserted, after == selection { return }
-        let before = selection
+        let before = selection, othersBefore = otherSelections
         pendingClosers = TypingRules.adjust(pendingClosers, editing: NSRange(location: loc, length: len), replacementLength: inserted.count)
         document.replace(NSRange(location: loc, length: len), with: replacement)
         let edit = Edit(location: loc, removed: removed, inserted: inserted)
@@ -179,18 +238,30 @@ public final class EditorBuffer {
             last.edits.append(edit)
             last.selectionAfter = EditorSelection(anchor: normalized(after.anchor), head: normalized(after.head))
             last.stateAfter = newState
+            last.othersAfter = []
             undoStack.append(last)
         } else {
             undoStack.append(Group(edits: [edit], selectionBefore: before,
                                    selectionAfter: EditorSelection(anchor: normalized(after.anchor), head: normalized(after.head)),
-                                   stateBefore: state, stateAfter: newState))
+                                   stateBefore: state, stateAfter: newState, othersBefore: othersBefore,
+                                   name: name ?? Self.defaultName(kind)))
             if undoStack.count > undoLimit { undoStack.removeFirst() }
         }
         state = newState
         openKind = kind == .other ? nil : kind
+        otherSelections = []
         selection = EditorSelection(anchor: normalized(after.anchor), head: normalized(after.head))
         goalX = nil
         textChanged(NSRange(location: loc, length: len), replacement)
+    }
+
+    /// A step's name by its kind (the macOS text view's: typing and
+    /// Delete Backward are "Typing"; Delete Forward has none).
+    static func defaultName(_ kind: EditKind) -> String {
+        switch kind {
+        case .typing, .deleteBackward: "Typing"
+        case .deleteForward, .other: ""
+        }
     }
 
     private func textChanged(_ range: NSRange, _ replacement: String) {
@@ -201,16 +272,17 @@ public final class EditorBuffer {
 
     /// Replaces `range` as its own undo step; `selection` defaults to a caret
     /// after the new text.
-    public func replace(_ range: NSRange, with replacement: String, selection after: EditorSelection? = nil) {
-        apply(range, replacement, selection: after ?? EditorSelection(caret: range.location + replacement.utf16.count), kind: .other)
+    /// `actionName` names the step in Edit ▸ Undo ("Shift Right").
+    public func replace(_ range: NSRange, with replacement: String, selection after: EditorSelection? = nil, actionName: String = "") {
+        apply(range, replacement, selection: after ?? EditorSelection(caret: range.location + replacement.utf16.count), kind: .other, name: actionName)
     }
 
     /// Replaces several ranges of the current text as one undo step
     /// (non-overlapping; any order). The selection follows `after`, else a
     /// caret where it was, clamped.
-    public func replaceAll(_ edits: [(range: NSRange, replacement: String)], selection after: EditorSelection? = nil) {
+    public func replaceAll(_ edits: [(range: NSRange, replacement: String)], selection after: EditorSelection? = nil, actionName: String = "") {
         guard !isReadOnly, !edits.isEmpty else { return }
-        let before = selection
+        let before = selection, othersBefore = otherSelections
         var made: [Edit] = []
         made.reserveCapacity(edits.count)
         pendingClosers = []
@@ -230,8 +302,10 @@ public final class EditorBuffer {
         let c = after ?? EditorSelection(caret: selection.head)
         let end = EditorSelection(anchor: normalized(c.anchor), head: normalized(c.head))
         redoStack.removeAll()
-        undoStack.append(Group(edits: made, selectionBefore: before, selectionAfter: end, stateBefore: stateBefore, stateAfter: newState))
+        undoStack.append(Group(edits: made, selectionBefore: before, selectionAfter: end, stateBefore: stateBefore, stateAfter: newState,
+                               othersBefore: othersBefore, name: actionName))
         openKind = nil
+        otherSelections = []
         selection = end
         goalX = nil
         touch()
@@ -252,6 +326,12 @@ public final class EditorBuffer {
     public func insertText(_ s: String) {
         guard !isReadOnly, !s.isEmpty else { return }
         clearMarkedText()
+        // At several insertion points: the text as it is at each (P-061).
+        if !otherSelections.isEmpty {
+            let text = s == "\r" || s == "\r\n" ? "\n" : s
+            editEachSelection(kind: .typing) { (range: $0.range, text: text) }
+            return
+        }
         let startsOver = !selection.isEmpty
         if startsOver { openKind = nil }
         if s == "\n" || s == "\r" || s == "\r\n" { newline(); return }
@@ -286,6 +366,7 @@ public final class EditorBuffer {
     public func newline() {
         guard !isReadOnly else { return }
         clearMarkedText()
+        if !otherSelections.isEmpty { return insertText("\n") }
         if !selection.isEmpty { openKind = nil }
         type(TypingRules.newline(in: document, selection: selection.nsRange, options: typingOptions))
         // A line typed is one undo step; the next line starts another.
@@ -296,15 +377,20 @@ public final class EditorBuffer {
     public func tab(backward: Bool) {
         guard !isReadOnly else { return }
         clearMarkedText()
+        if !otherSelections.isEmpty {
+            guard !backward else { return }
+            let unit = typingOptions.indent.usesTabs ? "\t" : String(repeating: " ", count: typingOptions.indent.indentWidth)
+            return insertText(unit)
+        }
         if let e = TypingRules.tab(in: document, selection: selection.nsRange, backward: backward, options: typingOptions) {
-            if selection.isEmpty { type(e) } else { apply(e.range, e.replacement, selection: EditorSelection(e.selection), kind: .other) }
+            if selection.isEmpty { type(e) } else { apply(e.range, e.replacement, selection: EditorSelection(e.selection), kind: .other, name: "Typing") }
         }
     }
 
     /// Comment Selection (⌘/).
     public func toggleComment() {
         guard !isReadOnly, let e = TypingRules.toggleComment(in: document, selection: selection.nsRange) else { return }
-        apply(e.range, e.replacement, selection: EditorSelection(e.selection), kind: .other)
+        apply(e.range, e.replacement, selection: EditorSelection(e.selection), kind: .other, name: "Comment Selection")
     }
 
     /// Paste: the text as it is, its own undo step.
@@ -313,26 +399,38 @@ public final class EditorBuffer {
         clearMarkedText()
         openKind = nil
         let text = s.utf8.contains(13) ? s.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n") : s
+        if !otherSelections.isEmpty {
+            editEachSelection(kind: .other, name: "Paste") { (range: $0.range, text: text) }
+            return
+        }
         let r = selection.nsRange
-        apply(r, text, selection: EditorSelection(caret: r.location + text.utf16.count), kind: .other)
+        apply(r, text, selection: EditorSelection(caret: r.location + text.utf16.count), kind: .other, name: "Paste")
     }
 
-    /// The selection's text, or nil with none.
-    public func copyText() -> String? { selection.isEmpty ? nil : selectedText }
+    /// The selection's text, or nil with none; with several selections,
+    /// their texts one per line.
+    public func copyText() -> String? {
+        guard !otherSelections.isEmpty else { return selection.isEmpty ? nil : selectedText }
+        let parts = allSelections.filter { !$0.isEmpty }.map { string($0.range) }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
 
     /// Removes the selection and returns its text.
     public func cutText() -> String? {
-        guard !isReadOnly, !selection.isEmpty else { return nil }
-        let t = selectedText
-        deleteSelection()
+        guard !isReadOnly, let t = copyText() else { return nil }
+        deleteSelection(name: "Cut")
         return t
     }
 
-    /// Deletes the selection as its own undo step.
-    public func deleteSelection() {
+    /// Deletes the selection (each selection) as its own undo step.
+    public func deleteSelection(name: String = "") {
+        if !otherSelections.isEmpty {
+            editEachSelection(kind: .other, name: name) { $0.isEmpty ? nil : (range: $0.range, text: "") }
+            return
+        }
         guard !selection.isEmpty else { return }
         let r = selection.nsRange
-        apply(r, "", selection: EditorSelection(caret: r.location), kind: .other)
+        apply(r, "", selection: EditorSelection(caret: r.location), kind: .other, name: name)
     }
 
     /// Delete Backward: the selection, an automatic pair, or back to the
@@ -340,7 +438,15 @@ public final class EditorBuffer {
     public func deleteBackward(_ unit: EditorMovement = .character) {
         guard !isReadOnly else { return }
         clearMarkedText()
-        if !selection.isEmpty { deleteSelection(); return }
+        if !otherSelections.isEmpty {
+            editEachSelection(kind: unit == .character ? .deleteBackward : .other) { s in
+                if !s.isEmpty { return (range: s.range, text: "") }
+                let to = self.target(of: unit, from: s.head, forward: false)
+                return to < s.head ? (range: to..<s.head, text: "") : nil
+            }
+            return
+        }
+        if !selection.isEmpty { apply(selection.nsRange, "", selection: EditorSelection(caret: selection.range.lowerBound), kind: .other, name: "Typing"); return }
         if unit == .character, let e = TypingRules.deleteBackward(in: document, selection: selection.nsRange, pendingClosers: pendingClosers) {
             apply(e.range, e.replacement, selection: EditorSelection(e.selection), kind: .deleteBackward)
             return
@@ -354,6 +460,14 @@ public final class EditorBuffer {
     public func deleteForward(_ unit: EditorMovement = .character) {
         guard !isReadOnly else { return }
         clearMarkedText()
+        if !otherSelections.isEmpty {
+            editEachSelection(kind: .deleteForward) { s in
+                if !s.isEmpty { return (range: s.range, text: "") }
+                let to = self.target(of: unit, from: s.head, forward: true)
+                return to > s.head ? (range: s.head..<to, text: "") : nil
+            }
+            return
+        }
         if !selection.isEmpty { deleteSelection(); return }
         let to = target(of: unit, from: selection.head, forward: true)
         guard to > selection.head else { return }
@@ -365,6 +479,7 @@ public final class EditorBuffer {
     /// The input method's uncommitted text (empty ends the composition).
     public func setMarkedText(_ s: String, cursor: Int) {
         guard !isReadOnly else { return }
+        if !s.isEmpty, !otherSelections.isEmpty { collapseSelections() }   // an input method composes at one caret
         if !s.isEmpty, markedText.isEmpty, !selection.isEmpty { deleteSelection() }
         markedText = s
         markedCursor = min(max(cursor, 0), s.count)
@@ -408,6 +523,7 @@ public final class EditorBuffer {
         redoStack.append(g)
         openKind = nil
         selection = g.selectionBefore
+        otherSelections = g.othersBefore
         goalX = nil
         touch()
     }
@@ -427,6 +543,123 @@ public final class EditorBuffer {
         undoStack.append(g)
         openKind = nil
         selection = g.selectionAfter
+        otherSelections = g.othersAfter
+        goalX = nil
+        touch()
+    }
+
+    // MARK: Several selections
+
+    /// Every selection in text order (the primary one included).
+    public var allSelections: [EditorSelection] {
+        otherSelections.isEmpty ? [selection] : (otherSelections + [selection]).sorted { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }
+    }
+
+    /// Sets the selections and the primary one (the caret that scrolls
+    /// into view): sorted, overlapping ones merged; one returns to the
+    /// ordinary selection.
+    public func setSelections(_ list: [EditorSelection], primary: EditorSelection? = nil) {
+        var merged: [EditorSelection] = []
+        let clamped = list.map { EditorSelection(anchor: normalized($0.anchor), head: normalized($0.head)) }
+        for s in clamped.sorted(by: { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }) {
+            if let last = merged.last, s.range.lowerBound < last.range.upperBound || s == last
+                || (s.isEmpty && last.isEmpty && s.head == last.head) {
+                let lo = min(last.range.lowerBound, s.range.lowerBound), hi = max(last.range.upperBound, s.range.upperBound)
+                merged[merged.count - 1] = last.isEmpty && s.isEmpty ? last : EditorSelection(anchor: lo, head: hi)
+                continue
+            }
+            merged.append(s)
+        }
+        guard !merged.isEmpty else { return }
+        let p = primary.map { EditorSelection(anchor: normalized($0.anchor), head: normalized($0.head)) }
+        let main = merged.first { $0 == p }
+            ?? merged.first { s in p.map { s.range.contains($0.head) || s.head == $0.head } ?? false }
+            ?? merged[merged.count - 1]
+        setSelection(main)
+        otherSelections = merged.filter { $0 != main }
+        touch()
+    }
+
+    /// Returns to the primary selection alone (Escape).
+    public func collapseSelections() {
+        guard !otherSelections.isEmpty else { return }
+        otherSelections = []
+        openKind = nil
+        touch()
+    }
+
+    /// Edits at each selection as one undo step: `edit` gives the range to
+    /// replace and its text for a selection, or nil to leave it. Each
+    /// selection becomes an insertion point after its new text. Typing at
+    /// several insertion points coalesces into one step, as at one caret.
+    func editEachSelection(kind: EditKind, name: String? = nil, _ edit: (EditorSelection) -> (range: Range<Int>, text: String)?) {
+        guard !isReadOnly else { return }
+        let all = allSelections
+        let primaryIndex = all.firstIndex(of: selection) ?? all.count - 1
+        // One edit per selection, in order and not overlapping.
+        var plan: [(range: Range<Int>, text: [UInt16])?] = []
+        var end = 0
+        for s in all {
+            guard let e = edit(s) else { plan.append(nil); continue }
+            let lo = min(max(e.range.lowerBound, 0), length), hi = min(max(e.range.upperBound, lo), length)
+            guard lo >= end else { plan.append(nil); continue }
+            plan.append((lo..<hi, Array(e.text.utf16)))
+            end = hi
+        }
+        guard plan.contains(where: { $0 != nil }) else { return }
+        let before = selection, othersBefore = otherSelections
+        pendingClosers = []
+        var made: [Edit] = []
+        // From the end, so earlier ranges stay valid.
+        for p in plan.reversed() {
+            guard let p else { continue }
+            let r = NSRange(location: p.range.lowerBound, length: p.range.count)
+            let removed = Array(document.units[p.range])
+            guard removed != p.text else { continue }
+            made.append(Edit(location: r.location, removed: removed, inserted: p.text))
+            let replacement = String(decoding: p.text, as: UTF16.self)
+            document.replace(r, with: replacement)
+            textChanged(r, replacement)
+        }
+        // The selections after: each edited one an insertion point after
+        // its text; the others carried by the edits before them.
+        var after: [EditorSelection] = []
+        var delta = 0
+        for (s, p) in zip(all, plan) {
+            if let p {
+                after.append(EditorSelection(caret: p.range.lowerBound + delta + p.text.count))
+                delta += p.text.count - p.range.count
+            } else {
+                after.append(EditorSelection(anchor: s.anchor + delta, head: s.head + delta))
+            }
+        }
+        let main = after[primaryIndex]
+        var others: [EditorSelection] = []
+        for (i, s) in after.enumerated() where i != primaryIndex && s != main && !others.contains(s) { others.append(s) }
+        guard !made.isEmpty else {
+            selection = main
+            otherSelections = others
+            touch()
+            return
+        }
+        let newState = nextState
+        nextState += 1
+        redoStack.removeAll()
+        if kind != .other, openKind == kind, var last = undoStack.popLast() {
+            last.edits += made
+            last.selectionAfter = main
+            last.othersAfter = others
+            last.stateAfter = newState
+            undoStack.append(last)
+        } else {
+            undoStack.append(Group(edits: made, selectionBefore: before, selectionAfter: main, stateBefore: state, stateAfter: newState,
+                                   othersBefore: othersBefore, othersAfter: others, name: name ?? Self.defaultName(kind)))
+            if undoStack.count > undoLimit { undoStack.removeFirst() }
+        }
+        state = newState
+        openKind = kind == .other ? nil : kind
+        selection = main
+        otherSelections = others
         goalX = nil
         touch()
     }

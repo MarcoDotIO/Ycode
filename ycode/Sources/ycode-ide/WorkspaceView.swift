@@ -19,8 +19,10 @@ struct WorkspaceView: View {
     @State private var navigatorSlide = PaneSlideState(.navigator)
     @State private var debugSlide = PaneSlideState(.debugArea)
     /// The window's last width (P-024: a narrowing that would put the editor
-    /// under 300 points collapses the navigator).
-    @State private var lastWidth: Double?
+    /// under 300 points collapses the navigator). A box, not observed state:
+    /// a live resize changes it every frame, and as state it re-ran this
+    /// body (the whole window's views) on every frame (P-201, beta 6).
+    @State private var widthBox = WorkspaceWidthBox()
 
     var body: some View {
         let c = ShellColors(scheme)
@@ -45,9 +47,12 @@ struct WorkspaceView: View {
                 .background(c.sidebar)
             }
         }
-        // The window's minimum (P-024, `window-layout.md` §4.1): ≈ 503 with
-        // the inspector shown, the toolbar's 410 with it hidden.
-        .frame(minWidth: CGFloat(NarrowWindowLayout.minimumWindowWidth(inspectorShown: model.isInspectorShown)))
+        // The window's minimum (P-024, `window-layout.md` §4.1; fix round 2):
+        // the toolbar's 410 (a shown inspector collapses at ≈ 503); 400 high,
+        // as on macOS. OpenViews gives a workspace window no minimum size yet
+        // (requested from B6-OPENVIEWS): the content's minimum is the rule.
+        .frame(minWidth: NarrowWindowLayout.minimumWindowSize(inspectorShown: model.isInspectorShown).width,
+               minHeight: NarrowWindowLayout.minimumWindowSize(inspectorShown: model.isInspectorShown).height)
         // While the inspector slides its toggle stays at the window's edge.
         .overlay(alignment: .topTrailing) {
             if sliding { InspectorToolbar(model: model).frame(width: 52) }
@@ -56,14 +61,16 @@ struct WorkspaceView: View {
         // navigator-hidden arrangement, pinned to the window (P-190, §6.1).
         .overlay(alignment: .topLeading) {
             if navSliding {
-                HStack(spacing: 0) {
-                    NavigatorToolbar(model: model, compact: true).frame(width: NavigatorToolbar.compactWidth)
-                    CenterToolbar(model: model, app: app)
-                    if !model.isInspectorShown && !sliding { InspectorToolbar(model: model).frame(width: 52) }
+                GeometryReader { g in
+                    HStack(spacing: 0) {
+                        NavigatorToolbar(model: model, compact: true).frame(width: NavigatorToolbar.compactWidth)
+                        CenterToolbar(model: model, app: app)
+                        if !model.isInspectorShown && !sliding { InspectorToolbar(model: model).frame(width: 52) }
+                    }
+                    .frame(width: max(0, g.size.width - (model.isInspectorShown || sliding ? CGFloat(WorkspaceChrome.inspectorWidth) + 1 : 0)),
+                           alignment: .leading)
+                    .environment(\.navigatorToolbarDetached, false)
                 }
-                .frame(width: max(0, CGFloat(lastWidth ?? 0) - (model.isInspectorShown || sliding ? CGFloat(WorkspaceChrome.inspectorWidth) + 1 : 0)),
-                       alignment: .leading)
-                .environment(\.navigatorToolbarDetached, false)
             }
         }
         .onAppear {
@@ -78,8 +85,16 @@ struct WorkspaceView: View {
         // the editor would go below 300 points beside it (P-024,
         // `window-layout.md` §4.2; it never shrinks first); it stays hidden.
         .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { width in
-            defer { lastWidth = width }
-            guard let last = lastWidth, width < last, model.isNavigatorShown, !navSliding,
+            defer { widthBox.last = width }
+            // Fix round 2 (P-024): with the navigator collapsed, a shown
+            // inspector at its narrowest collapses at the content floor
+            // (≈ 503), and the window narrows on to the toolbar's 410.
+            if let last = widthBox.last, width < last, !model.isNavigatorShown, model.isInspectorShown, !sliding,
+               width <= NarrowWindowLayout.inspectorCollapseWidth + 0.5 {
+                model.isInspectorShown = false
+                return
+            }
+            guard let last = widthBox.last, width < last, model.isNavigatorShown, !navSliding,
                   NarrowWindowLayout.liveResizeHidesNavigator(width: width, navigator: WorkspaceChrome.navigatorWidth,
                                                               inspector: model.isInspectorShown ? WorkspaceChrome.inspectorWidth : nil)
             else { return }
@@ -261,4 +276,9 @@ struct EditorPrompts: ViewModifier {
                 RecommendedSettingsSheet(model: model)   // RecommendedSettingsSheet.swift (P-120)
             }
     }
+}
+
+/// The workspace window's last width, outside observation (`WorkspaceView`).
+final class WorkspaceWidthBox {
+    var last: Double?
 }

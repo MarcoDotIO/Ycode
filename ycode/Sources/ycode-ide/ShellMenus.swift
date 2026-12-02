@@ -14,6 +14,13 @@ import YcodeIDEShell
 struct ShellMenus: Commands {
     var app: ShellAppModel
 
+    init(app: ShellAppModel) {
+        self.app = app
+        // Edit ▸ Paste ▸ Paste and Paste and Preserve Formatting read the
+        // clipboard through the model's hook (P-213).
+        MenuCoverage.readClipboard = { ShellClipboard.string }
+    }
+
     /// Edit-menu actions the toolkit's own items perform.
     static let toolkitEditActions = ShellMenuModel.toolkitEditActions
 
@@ -56,6 +63,11 @@ struct MenuSpecItems: View {
     var app: ShellAppModel
     var items: [MenuItemSpec]
     @Environment(\.openSettings) private var openSettings
+    #if os(Linux)
+    /// The menu's window (OpenViews round 2): full screen, zoom, minimise, raise.
+    @Environment(\.windowControls) private var windowControls
+    @Environment(\.openWindow) private var openWindow
+    #endif
 
     var body: some View {
         // Settings ▸ Shortcuts: a changed shortcut rebuilds the items.
@@ -118,7 +130,7 @@ struct MenuSpecItems: View {
                 label(title, symbol: nil)
             }.disabled(sub.isEmpty))
         case .command(let c):
-            let title = ShellMenuModel.title(c, in: pass)
+            let title = windowTitle(c) ?? ShellMenuModel.title(c, in: pass)
             let shortcut = ShellShortcut(command: KeyBindings.effective(c))?.keyboardShortcut
             let enabled = ShellMenuModel.isEnabled(c, in: pass)
             let symbol = ShellMenuModel.symbol(c)
@@ -133,6 +145,17 @@ struct MenuSpecItems: View {
         }
     }
 
+    /// The full-screen item's title from the menu's window ("Exit Full
+    /// Screen" while it is full screen); nil for other items.
+    func windowTitle(_ c: MenuCommand) -> String? {
+        #if os(Linux)
+        guard c.action == "toggleWorkspaceFullScreen:" else { return nil }
+        return MenuCoverage.fullScreenTitle(windowControls?.isFullScreen ?? false)
+        #else
+        return nil
+        #endif
+    }
+
     /// The view layer's own actions (`ShellAppModel.viewLayerActions`),
     /// else the model's.
     func perform(_ c: MenuCommand) {
@@ -143,6 +166,24 @@ struct MenuSpecItems: View {
             openSettings()
         case "showBehaviorsSettings:":
             ShellSettingsModel.shared.select(.behaviors)
+            openSettings()
+        #if os(Linux)
+        // View ▸ Enter / Exit Full Screen and the Window menu's window items
+        // (P-213, OpenViews round 2).
+        case "toggleWorkspaceFullScreen:": windowControls?.toggleFullScreen()
+        case "performMiniaturize:": windowControls?.minimize()
+        case "performZoom:": windowControls?.zoom()
+        case "arrangeInFront:": windowControls?.bringToFront()
+        // Edit ▸ Format ▸ Show Fonts / Show Colors and Ycode ▸ Show All
+        // (owner decision 17): the toolkit's panels; this app's minimised
+        // windows back. Hide Others stays disabled (no back end allows it).
+        case "orderFrontFontPanel:": openWindow(id: FontPanelWindow.id)
+        case "orderFrontColorPanel:": openWindow(id: ColorPanelWindow.id)
+        case "unhideAllApplications:": ApplicationWindows.showAll()
+        #endif
+        // Window ▸ Downloads: Settings ▸ Components (B6-TABS, P-034, L-011).
+        case "showDownloads:":
+            ShellSettingsModel.shared.select(.components)
             openSettings()
         default: ShellMenuModel.perform(c, app: app)
         }
