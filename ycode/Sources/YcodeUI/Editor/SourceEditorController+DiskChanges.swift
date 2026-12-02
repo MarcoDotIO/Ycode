@@ -50,6 +50,7 @@ extension SourceEditorController {
         let top = firstVisibleLine
         let caret = textView.selectedRange()
         guard replaceText(with: disk, actionName: "Reload") else { return false }
+        dropIssuesForReload()   // they describe the old text (bug 5, +IssueLines.swift)
         if let url = fileURL { textUndo.clear(url) }
         let len = (textView.string as NSString).length
         textView.setSelectedRange(NSRange(location: min(caret.location, len), length: 0))

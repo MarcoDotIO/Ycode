@@ -61,8 +61,8 @@ import YcodeBuild
 
     @Test func quickHelpMetrics() {
         typealias M = QuickHelpPopoverMetrics
-        #expect(M.width == 417 && PopoverMetrics.quickHelpBodyWidth == 417)
-        #expect(M.declarationWidth == 385 && M.declarationHeight(lines: 2) == 50)
+        #expect(M.width == 446 && PopoverMetrics.quickHelpBodyWidth == 446)
+        #expect(M.declarationWidth == 420 && M.declarationHeight(lines: 2) == 50)
         #expect(M.declarationFill(dark: true) == 0x262626 && M.declarationRadius == 6)
     }
 

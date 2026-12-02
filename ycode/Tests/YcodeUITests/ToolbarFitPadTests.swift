@@ -78,7 +78,9 @@ import YcodeBuild
             window.setFrame(NSRect(x: 0, y: 0, width: CGFloat(w), height: 900), display: false)
             wc.fitToolbar()
             let forced = Set(ToolbarOverflow.forcedOut(content: wc.toolbarContentWidth).map(\.rawValue))
-            let steps = ToolbarFit.steps(activityNatural: wc.activityView.naturalWidth, forced: forced)
+            // Beta 6: the editor modes fold first (`window-layout.md` §2).
+            let steps = ToolbarFit.steps(activityNatural: wc.activityView.naturalWidth, forced: forced,
+                                         foldModes: ToolbarOverflow.editorModesFold(content: wc.toolbarContentWidth))
             print("B10 toolbar \(w): \(wc.toolbarFit) pad \(wc.activityView.leadingPad) natural \(wc.activityView.naturalWidth)")
             // A step, or (P-029) a cap between the step that fits and the one before it.
             var onStep = wc.toolbarFit

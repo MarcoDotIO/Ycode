@@ -574,7 +574,8 @@ public final class ATSPIExporter: DBusObjectTree {
             return .reply([.int32(Int32(n.indexInParent))])
         case ("GetRelationSet", ""): return .reply([Self.emptyRelations])
         case ("GetRole", ""): return .reply([.uint32(n.role.rawValue)])
-        case ("GetRoleName", ""), ("GetLocalizedRoleName", ""): return .reply([.string(n.role.name)])
+        case ("GetRoleName", ""): return .reply([.string(n.role.name)])
+        case ("GetLocalizedRoleName", ""): return .reply([.string(n.localizedRoleName ?? n.role.name)])
         case ("GetState", ""): return .reply([Self.stateValue(n.states)])
         case ("GetAttributes", ""):
             var a = n.attributes

@@ -262,6 +262,10 @@ package final class AccessibilityExport: ATSPIProvider {
                               frame: pixels(isRoot ? windowRect : e.frame), actions: ATSPIMapping.actions(e),
                               children: childKeys)
             if let level = e.headingLevel, level != .unspecified { n.attributes["level"] = "\(level.rawValue)" }
+            if let d = e.roleDescription {
+                n.attributes["roledescription"] = d
+                n.localizedRoleName = d
+            }
             // AT-SPI has no cancel state: an object attribute says it.
             if e.isCancelButton { n.attributes["button-role"] = "cancel" }
             if e.isDefaultButton { n.attributes["button-role"] = "default" }

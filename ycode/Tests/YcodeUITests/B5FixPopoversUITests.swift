@@ -131,10 +131,10 @@ private let worktree = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     @Test func quickHelpPopoverIs417WithABorderlessTwoLineDeclaration() throws {
         let doc = QuickHelpDocument(hover: "```swift\nnonisolated let name: String\n```", file: "/tmp/Showcase.swift")
         let c = QuickHelpPopover.content(doc)
-        #expect(c.preferredContentSize.width == 417)
+        #expect(c.preferredContentSize.width == 446)
         let box = try #require(c.view.b5fixDescendants.compactMap { $0 as? QuickHelpDeclarationBox }.first)
         box.superview?.layoutSubtreeIfNeeded()
-        #expect(box.fittingSize == NSSize(width: 385, height: 50) || box.frame.size == NSSize(width: 385, height: 50))
+        #expect(box.fittingSize == NSSize(width: 420, height: 50) || box.frame.size == NSSize(width: 420, height: 50))
         #expect(box.lines == ["nonisolated", "let name: String"])
         #expect(box.layer?.borderWidth ?? 0 == 0)
         let link = try #require(c.view.b5fixDescendants.compactMap { $0 as? QuickHelpFileLink }.first)
@@ -171,7 +171,7 @@ private let worktree = URL(fileURLWithPath: #filePath).deletingLastPathComponent
         // The catalog's module: title, abstract, hairline, Overview, the link at the bottom right.
         let gadgets = ModuleQuickHelp.document(module: "Gadgets", roots: [dir])
         let c = QuickHelpPopover.content(gadgets)
-        #expect(c.preferredContentSize.width == 417)
+        #expect(c.preferredContentSize.width == 446)
         let ids = c.view.b5fixDescendants.compactMap { $0.accessibilityIdentifier() }.filter { $0.hasPrefix("quickhelp.") }
         #expect(ids.contains("quickhelp.hairline") && ids.contains("quickhelp.heading") && ids.contains("quickhelp.documentation"))
         #expect(!ids.contains("quickhelp.declaration") && !ids.contains("quickhelp.file"))

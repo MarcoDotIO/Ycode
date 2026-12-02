@@ -99,6 +99,9 @@ public struct ATSPINode: Hashable, Sendable {
     public var isSelectionContainer: Bool
     /// `GetAttributes` extras (`level` of headings, …).
     public var attributes: [String: String]
+    /// `GetLocalizedRoleName` when set (an app's own name for the kind of
+    /// element; B6-OPENVIEWS round 2); else the role's name.
+    public var localizedRoleName: String?
     public var children: [String]
     // Filled by the exporter.
     public internal(set) var parent: String?

@@ -49,7 +49,7 @@ public enum QuickHelpView {
             l.setAccessibilityIdentifier("quickhelp.section")
             return l
         }
-        let title = label(doc.title, size: 15, weight: .bold)
+        let title = label(doc.displayTitle, size: 15, weight: .bold)
         title.setAccessibilityIdentifier("quickhelp.title")
         stack.addArrangedSubview(title)
         if let s = doc.summary { stack.addArrangedSubview(label(s)) }
@@ -95,10 +95,32 @@ public enum QuickHelpView {
             for b in doc.discussionBlocks { stack.addArrangedSubview(block(b, width: width)) }
         }
         for c in doc.callouts {
-            let tint: NSColor = ["Warning", "Important", "Attention", "Bug"].contains(c.title) ? .systemOrange : .systemBlue
-            let b = box([label(c.title, weight: .semibold), label(c.text)], tint: tint)
+            // §11: Note boxes a grey border, Important yellow (border and tint).
+            let style = QuickHelpPopoverMetrics.callout(c.title)
+            let v = style.border
+            let color = NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+            let b = box([label(c.title, weight: .semibold), label(c.text)], tint: color)
+            b.layer?.backgroundColor = color.withAlphaComponent(CGFloat(style.tint)).cgColor
+            b.layer?.borderColor = color.withAlphaComponent(0.8).cgColor
             b.setAccessibilityIdentifier("quickhelp.callout")
             stack.addArrangedSubview(b)
+        }
+        // A module in the inspector (beta 5 leftover): its Overview, as the popover shows it.
+        if doc.isModule, !doc.overview.isEmpty {
+            let h = label("Overview", size: CGFloat(QuickHelpPopoverMetrics.overviewFontSize), weight: .bold)
+            h.setAccessibilityIdentifier("quickhelp.heading")
+            stack.addArrangedSubview(h)
+            for b in doc.overview { stack.addArrangedSubview(block(b, width: width)) }
+        }
+        // P-082: Relationships ▸ Conforms To, the protocols in monospaced type.
+        if !doc.conformances.isEmpty {
+            let r = section(QuickHelpDocument.relationshipsTitle)
+            r.setAccessibilityIdentifier("quickhelp.relationships")
+            stack.addArrangedSubview(r)
+            stack.addArrangedSubview(label(QuickHelpDocument.conformsToTitle, weight: .semibold))
+            let list = label(doc.conformances.joined(separator: ", "), size: CGFloat(QuickHelpPopoverMetrics.relationshipFontSize), mono: true)
+            list.setAccessibilityIdentifier("quickhelp.conformances")
+            stack.addArrangedSubview(list)
         }
         guard doc.showsDocumentationLink else { return stack }
         let open = NSButton(title: "Open in Developer Documentation", target: nil, action: nil)
@@ -210,7 +232,8 @@ public enum QuickHelpPopover {
     }
 
     /// The content: the rendered document, `width` wide.
-    public static func content(_ doc: QuickHelpDocument, width: CGFloat = CGFloat(QuickHelpPopoverMetrics.width)) -> NSViewController {
+    public static func content(_ doc: QuickHelpDocument, width: CGFloat = CGFloat(QuickHelpPopoverMetrics.width),
+                               maxHeight: CGFloat = CGFloat(QuickHelpPopoverMetrics.maxBodyHeight)) -> NSViewController {
         let m = QuickHelpPopoverMetrics.self
         let inner = width - 2 * padding
         let stack = doc.isModule ? moduleStack(doc, width: inner) : QuickHelpView.make(doc, width: inner, popover: true)
@@ -223,11 +246,27 @@ public enum QuickHelpPopover {
             stack.widthAnchor.constraint(equalToConstant: inner),
         ])
         let fit = stack.fittingSize
-        root.frame = NSRect(x: 0, y: 0, width: width, height: fit.height + CGFloat(m.topInset + m.bottomInset))
+        let full = fit.height + CGFloat(m.topInset + m.bottomInset)
+        root.frame = NSRect(x: 0, y: 0, width: width, height: full)
         root.setAccessibilityIdentifier("quickhelp.popover")
         let vc = NSViewController()
-        vc.view = root
-        vc.preferredContentSize = root.frame.size
+        // P-082: a body taller than the most shown scrolls under an overlay
+        // scroller at its right edge (§4.2).
+        let cap = min(CGFloat(m.maxBodyHeight), max(80, maxHeight))
+        guard full > cap else {
+            vc.view = root
+            vc.preferredContentSize = root.frame.size
+            return vc
+        }
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: cap))
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.documentView = root
+        scroll.setAccessibilityIdentifier("quickhelp.scroll")
+        vc.view = scroll
+        vc.preferredContentSize = scroll.frame.size
         return vc
     }
 
@@ -297,10 +336,37 @@ public enum QuickHelpPopover {
     /// Returns the content (shown only while `tv` is on screen).
     @discardableResult
     public static func show(_ doc: QuickHelpDocument, at anchor: NSRect, in tv: NSTextView) -> NSViewController {
-        let c = content(doc)
-        let r = Self.anchor(symbol: symbolRect(in: tv, near: anchor), flipped: tv.isFlipped)
-        AnchoredPopover.show(c, anchor: r, of: tv, edge: .above)
+        let symbol = symbolRect(in: tv, near: anchor)
+        // Fix round 2 (§11): inside the editor's text area, never over the
+        // toolbar: above the symbol when it fits there, else below, its
+        // height cut to the room (the content then scrolls).
+        let full = content(doc).preferredContentSize.height
+        let place = placement(symbol: symbol, visible: visibleTextArea(of: tv), height: full)
+        let c = content(doc, maxHeight: place.maxHeight)
+        let r = Self.anchor(symbol: symbol, flipped: tv.isFlipped)
+        AnchoredPopover.show(c, anchor: r, of: tv, edge: place.edge)
         return c
+    }
+
+    /// The text view's visible area under the bars (its coordinates).
+    static func visibleTextArea(of tv: NSTextView) -> NSRect {
+        var v = tv.visibleRect
+        if let insets = tv.enclosingScrollView?.contentInsets {
+            v.origin.y += insets.top
+            v.size.height -= insets.top + insets.bottom
+        }
+        return v
+    }
+
+    /// The edge and the tallest body for a symbol in the visible area
+    /// (flipped coordinates): above when the body and its arrow fit above,
+    /// else below when they fit there, else the side with more room.
+    public static func placement(symbol r: NSRect, visible v: NSRect, height: CGFloat) -> (edge: PopoverEdge, maxHeight: CGFloat) {
+        let arrow = CGFloat(PopoverMetrics.arrowHeight) + CGFloat(PopoverMetrics.textAnchorGap)
+        let above = r.minY - v.minY - arrow, below = v.maxY - r.maxY - arrow
+        if above >= height { return (.above, above) }
+        if below >= height { return (.below, below) }
+        return above >= below ? (.above, above) : (.below, below)
     }
 }
 

@@ -5,7 +5,8 @@ import AppKit
 /// text view for every file it shows; its undo manager is the shown file's,
 /// so Edit ▸ Undo (⌘Z) and Redo (⇧⌘Z) act only on that file, and Undo is
 /// disabled in a file with no edits of its own. Two editors on one file
-/// show one text and share its history.
+/// show one text and share its history. The text view registers no steps
+/// of its own: every change is recorded as a step of the file.
 extension SourceEditorController {
     /// The text view's undo manager: the shown file's history (an editor
     /// with no file, or read-only text, has nothing to undo).
@@ -18,8 +19,7 @@ extension SourceEditorController {
 
     /// The editor stops showing `url` (its text view still holds its text).
     func leftFile(_ url: URL) {
-        textView.breakUndoCoalescing()   // typing in the next file starts its own entry
-        textUndo.editor(self, left: url, text: textView.string)
+        textUndo.editor(self, left: url, text: textView.string)   // typing in the next file starts its own step
     }
 
     /// The editor shows `url` with `text`; `reloaded` when it showed the
@@ -29,39 +29,58 @@ extension SourceEditorController {
         textUndo.editor(self, entered: url, text: text)
     }
 
-    /// Undo and Redo change the text view's text without a change
-    /// notification: the editor notes the storage's change, and the file's
-    /// history, after its undo or redo, has the editors that changed run
-    /// the editor's change path (`textChangedByUndo`). Without it the
-    /// editor kept its unedited state after ⌘Z, and the disk follower put
-    /// the saved text back a second later.
-    func observeTextStorageForUndo() {
-        guard undoStorageObserver == nil, let storage = textView.textStorage else { return }
-        undoStorageObserver = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage,
-                                                                     queue: nil) { [weak self] n in
-            guard let mask = (n.object as? NSTextStorage)?.editedMask, mask.contains(.editedCharacters) else { return }
-            MainActor.assumeIsolated { self?.storageChangedOutsideEdit = true }
-        }
+    /// The selections a step starts and ends with: the insertion points
+    /// with several, else the selection.
+    var selectionRangesForUndo: [NSRange] {
+        textView.multipleRanges.isEmpty ? [textView.selectedRange()] : textView.multipleRanges
     }
 
-    /// The file's undo or redo changed this editor's text.
-    func textChangedByUndo() {
-        guard storageChangedOutsideEdit else { return }
-        storageChangedOutsideEdit = false
-        textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+    /// The text view is about to change `range` (it said yes): a step of
+    /// the file's history, unless the change is a mirrored one or an undo.
+    func recordUndo(_ range: NSRange, _ replacement: String) {
+        textUndo.record(range, replacement, by: self)
+    }
+
+    /// Runs `body` as typing: its changes join the open "Typing" step
+    /// while the insertion point stays where the last keystroke left it.
+    func asTyping(_ body: () -> Void) {
+        undoTyping += 1
+        defer { undoTyping -= 1 }
+        body()
+    }
+
+    /// Runs `body`'s changes (one keystroke at several insertion points) as
+    /// one step.
+    func asOneUndoStep(_ body: () -> Void) { textUndo.batch(by: self, body) }
+
+    /// An undo or redo of the file's history: `edits` in order, then the
+    /// step's selections. The change goes through the text view (so every
+    /// editor follows it), recording nothing.
+    func applyUndoEdits(_ edits: [(NSRange, String)], selections: [NSRange]) {
+        _ = view
+        clearMultipleSelection()
+        for (r, s) in edits where textView.shouldChangeText(in: r, replacementString: s) {
+            textView.replaceCharacters(in: r, with: s)
+            textView.didChangeText()
+        }
+        let len = (textView.string as NSString).length
+        let clamped = selections.map { r -> NSRange in
+            let a = min(max(0, r.location), len)
+            return NSRange(location: a, length: min(r.length, len - a))
+        }
+        if clamped.count > 1 { textView.setMultipleRanges(clamped) } else if let r = clamped.first { textView.setSelectedRange(r) }
+        textView.scrollRangeToVisible(textView.selectedRange())
     }
 
     /// The text view changed the text (typing, a command, Undo or Redo):
-    /// the history notes who made its entries, and the other editors on the
-    /// file show the change.
+    /// the other editors on the file show the change.
     func textChangedForUndo() {
-        textUndo.noteEdit(by: self)
         textUndo.mirror(from: self)
     }
 
     /// Shows the text another editor on the same file changed to, without
-    /// an entry of its own (the change is that editor's entry, in the
-    /// shared history) and without moving this editor's scroll position.
+    /// a step of its own (the change is that editor's step, in the shared
+    /// history) and without moving this editor's scroll position.
     func mirror(_ new: String, isDirty dirty: Bool) {
         let old = textView.string as NSString
         let n = new as NSString
@@ -77,12 +96,7 @@ extension SourceEditorController {
         let sel = textView.selectedRange()
         let a = map(sel.location), b = map(NSMaxRange(sel))
         isMirroringEdit = true
-        let allows = textView.allowsUndo
-        textView.allowsUndo = false
-        defer {
-            textView.allowsUndo = allows
-            isMirroringEdit = false
-        }
+        defer { isMirroringEdit = false }
         if textView.shouldChangeText(in: range, replacementString: replacement) {
             textView.replaceCharacters(in: range, with: replacement)
             textView.didChangeText()

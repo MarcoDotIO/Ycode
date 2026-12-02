@@ -14,12 +14,14 @@ import YcodeLanguage
         var m = CompletionModel()
         m.reset(items: [CompletionItem(label: "name", insertText: "name"), doc], wordStart: 0, prefix: "")
         popup.model = m
-        #expect(!popup.hasDoc)
-        #expect(CompletionPopupView.height(rows: 2, hasDoc: false) == 46)
+        // P-081: 22-point rows; the detail pane shows the selected item (B6-OVERLAYS).
+        #expect(popup.hasDoc && popup.detailDeclaration == "greet(times:)")
+        #expect(CompletionPopupView.height(rows: 2, hasDoc: false) == 52)
         m.move(1)
         popup.model = m
-        #expect(popup.hasDoc)
-        #expect(CompletionPopupView.height(rows: 20, hasDoc: true) == CGFloat(188))
+        // "name" has no doc comment: no detail pane (editor-depth-observed.md §6).
+        #expect(!popup.hasDoc && popup.detailHeight() == 0)
+        #expect(CompletionPopupView.height(rows: 20, hasDoc: true) == CGFloat(9 * 22 + 8 + 49))
     }
 }
 
@@ -59,13 +61,11 @@ import YcodeLanguage
         let popup = wc.editor.completionFrameInText
         #expect(abs(popup.minY - (caret.maxY + 2)) < 0.5)
         #expect(popup.minX < caret.minX && caret.minX - popup.minX < 40)
-        #expect(popup.height == CompletionPopupView.height(rows: wc.editor.completions.visible.count,
-                                                           hasDoc: wc.editor.completionPopup.hasDoc))
+        #expect(popup.height == wc.editor.completionPopup.preferredHeight())
         wc.editor.textView.insertText("na", replacementRange: wc.editor.textView.selectedRange())
         #expect(wc.editor.completions.visible.first?.label == "name")
         #expect(abs(wc.editor.completionFrameInText.minY - (caret.maxY + 2)) < 0.5)
-        #expect(wc.editor.completionPopup.frame.height == CompletionPopupView.height(rows: wc.editor.completions.visible.count,
-                                                                                     hasDoc: wc.editor.completionPopup.hasDoc))
+        #expect(wc.editor.completionPopup.frame.height == wc.editor.completionPopup.preferredHeight())
         _ = try snapshots.render(window.contentView!.superview!, to: "completion-popup.png")
         wc.editor.acceptCompletion()
         #expect(!wc.editor.isShowingCompletions)

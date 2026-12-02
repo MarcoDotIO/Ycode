@@ -240,6 +240,8 @@ final class TextFieldState: TextInputClient, GeometryObserving {
     // Pointer selection.
     private var lastClick: (time: TimeInterval, point: CGPoint, count: Int)?
     private var dragAnchor: Range<Int>?
+    /// B6-OPENVIEWS: the press added a caret (its drag selects nothing).
+    private var addingCaret = false
     private var focusFromClick = false
 
     var isSecure: Bool { kind == .secure }
@@ -458,7 +460,8 @@ final class TextFieldState: TextInputClient, GeometryObserving {
             guard kind == .editor, !shift else { return false }
             model.insert("\t")
         case .escape:
-            return false
+            // Escape ends a multi-cursor edit (keeps the primary caret).
+            guard model.collapseToPrimarySelection() else { return false }
         case .character, .space:
             // The text arrives as a text input event.
             return true
@@ -472,7 +475,7 @@ final class TextFieldState: TextInputClient, GeometryObserving {
     // MARK: Edit menu (R11)
 
     @MainActor func canPerform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) -> Bool {
-        let hasSelection = !model.selection.isEmpty
+        let hasSelection = model.selections.contains { !$0.isEmpty }
         switch command {
         case .undo: return model.canUndo
         case .redo: return model.canRedo
@@ -545,7 +548,15 @@ final class TextFieldState: TextInputClient, GeometryObserving {
             }
             lastClick = (t, p, count)
             model.unmarkText()
-            if services?.pointerModifiers.contains(.shift) == true && count == 1 {
+            let mods = services?.pointerModifiers ?? []
+            addingCaret = false
+            if multiline && !isSecure && count == 1 && mods.contains(.shift) && (mods.contains(.control) || mods.contains(.command)) {
+                // B6-OPENVIEWS (P-061): ⌃⇧-click (Ctrl+Shift-click on a PC
+                // keyboard) adds an insertion point, or removes one there.
+                model.addCaret(at: o)
+                addingCaret = true
+                dragAnchor = nil
+            } else if mods.contains(.shift) && count == 1 {
                 model.extendSelection(to: o)
                 dragAnchor = nil
             } else {
@@ -561,6 +572,7 @@ final class TextFieldState: TextInputClient, GeometryObserving {
             }
             commit()
         case .moved(let p, _):
+            if addingCaret { return }
             let o = offset(at: p)
             if let anchor = dragAnchor {
                 let w = model.wordRange(at: o)
@@ -573,6 +585,7 @@ final class TextFieldState: TextInputClient, GeometryObserving {
             commit()
         case .up, .cancelled:
             dragAnchor = nil
+            addingCaret = false
         }
     }
 }
@@ -796,11 +809,15 @@ func editableTextDraw(state: TextFieldState, placeholder: ResolvedText, environm
         func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ c: Color.Resolved) {
             sub.add(.fill(RenderPath(rect: CGRect(x: x + dx, y: y + dy, width: w, height: h)), .color(c.renderColor), .nonZero))
         }
-        // Selection.
-        if let geometry, state.isFocused, !state.model.selection.isEmpty {
+        // Selection (B6-OPENVIEWS: every selection of a multi-cursor edit).
+        let model = state.model
+        if let geometry, state.isFocused {
             var sel = tint
             sel.opacity = env.colorScheme == .dark ? 0.45 : 0.28
-            for r in geometry.selectionRects(state.model.selectedRange) { rect(r.x, r.top, r.width, r.height, sel) }
+            for s in model.selections where !s.isEmpty {
+                let r = model.displayOffset(s.range.lowerBound)..<model.displayOffset(s.range.upperBound)
+                for box in geometry.selectionRects(r) { rect(box.x, box.top, box.width, box.height, sel) }
+            }
         }
         // Text.
         let shown = empty ? placeholder : state.display
@@ -818,12 +835,18 @@ func editableTextDraw(state: TextFieldState, placeholder: ResolvedText, environm
                 rect(box.x, box.top + box.height - 1.5, box.width, 1.5, Color.primary.resolve(in: env))
             }
         }
-        // Caret.
-        if state.isFocused && state.caretVisible && state.model.selection.isEmpty {
+        // Caret (B6-OPENVIEWS: one per empty selection; they blink together).
+        if state.isFocused && state.caretVisible {
             if let geometry {
-                let c = geometry.caret(at: state.model.displayCaret)
-                rect(c.x, c.top, 2, c.height, tint)
-            } else {
+                if model.selection.isEmpty || model.hasMarkedText {
+                    let c = geometry.caret(at: model.displayCaret)
+                    rect(c.x, c.top, 2, c.height, tint)
+                }
+                for s in model.selections where s.isEmpty && s != model.selection {
+                    let c = geometry.caret(at: model.displayOffset(s.head))
+                    rect(c.x, c.top, 2, c.height, tint)
+                }
+            } else if model.selection.isEmpty {
                 rect(0, 0, 2, Double(state.emptyLine.height), tint)
             }
         }

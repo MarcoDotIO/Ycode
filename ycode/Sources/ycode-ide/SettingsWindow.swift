@@ -182,6 +182,10 @@ final class ShellSettingsModel {
         return sub
     }
 
+    /// The window's title: the pane's or the sub-page's (P-034, L-007; the
+    /// macOS Settings window sets its title to the title label's).
+    var windowTitle: String { title }
+
     private var current: Step { Step(pane: pane, subPage: subPage) }
 
     /// A sub-page change by a drill-in row (not a restore): the page before
@@ -276,6 +280,9 @@ struct ShellSettingsView: View {
         .frame(minHeight: Self.size.height, idealHeight: Self.size.height, maxHeight: .infinity)
         .task { model.prefetchComponents() }
         .onAppear { sidebarFocused = true }
+        // The window's title follows the pane, as the macOS Settings
+        // window's does (P-034, L-007).
+        .navigationTitle(model.windowTitle)
         .shellTarget("settings")
     }
 

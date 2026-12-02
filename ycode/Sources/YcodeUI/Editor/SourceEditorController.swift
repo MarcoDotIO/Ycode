@@ -135,6 +135,7 @@ final class SourceTextView: NSTextView {
     /// Settings ▸ Navigation ▸ Click on Code: ⌥-click shows Quick Help;
     /// ⌘-click and ⌃⌘-click jump to the definition (by default).
     override func mouseDown(with event: NSEvent) {
+        if addInsertionPoint(for: event) { return }   // ⌃⇧-click (P-061, +InsertionPoints.swift)
         if let action = Preferences.shared.codeClick(for: event.modifierFlags) {
             let p = convert(event.locationInWindow, from: nil)
             let offset = characterIndexForInsertion(at: p)
@@ -154,6 +155,32 @@ final class SourceTextView: NSTextView {
         if s.length == 0, let t = Placeholders.token(containing: s.location, in: string) { setSelectedRange(t) }
     }
 
+    /// ⌃⇧-click adds an insertion point instead of showing the menu (P-061).
+    override func menu(for event: NSEvent) -> NSMenu? {
+        if addInsertionPoint(for: event) { return nil }
+        return super.menu(for: event)
+    }
+
+    // The arrows move every insertion point (P-061, +InsertionPoints.swift).
+    override func moveLeft(_ sender: Any?) { if owner?.moveEachInsertionPoint(.left) != true { super.moveLeft(sender) } }
+    override func moveRight(_ sender: Any?) { if owner?.moveEachInsertionPoint(.right) != true { super.moveRight(sender) } }
+    override func moveUp(_ sender: Any?) { if owner?.moveEachInsertionPoint(.up) != true { super.moveUp(sender) } }
+    override func moveDown(_ sender: Any?) { if owner?.moveEachInsertionPoint(.down) != true { super.moveDown(sender) } }
+
+    /// Tests deliver clicks through `NSWindow.sendEvent` to an offscreen
+    /// window of an app that is never active; AppKit then passes a click to
+    /// a view only if it takes the first mouse. This lets them; the app
+    /// itself keeps AppKit's own answer.
+    nonisolated(unsafe) static var takesFirstMouseForTesting = false
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        Self.takesFirstMouseForTesting || super.acceptsFirstMouse(for: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if addInsertionPoint(for: event) { return }   // a ⌃⇧-click AppKit sent as a right click (P-061)
+        super.rightMouseDown(with: event)
+    }
+
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         // Any other selection change returns to one selection.
@@ -166,7 +193,15 @@ final class SourceTextView: NSTextView {
     /// Scope; reference-ui-5.md §6.4), in text order. Empty = the ordinary
     /// single selection. Typing and deleting edit at each; Escape, a click
     /// or moving the caret returns to one.
-    var multipleRanges: [NSRange] = [] { didSet { needsDisplay = true } }
+    /// The x each insertion point keeps while ↑ and ↓ move them, with the
+    /// ranges they were left at (+InsertionPoints.swift).
+    var insertionPointGoals: (ranges: [NSRange], xs: [CGFloat])?
+    var multipleRanges: [NSRange] = [] {
+        didSet {
+            needsDisplay = true
+            if oldValue.count != multipleRanges.count { owner?.selectionCountChanged() }   // "3 selected ranges"
+        }
+    }
     private var keepsMultipleRanges = false
 
     /// Sets several ranges; the native selection is `primary` (else the last).
@@ -189,12 +224,14 @@ final class SourceTextView: NSTextView {
         let edits = multipleRanges.compactMap(edit)
         guard !edits.isEmpty else { return }
         keepsMultipleRanges = true
-        undoManager?.beginUndoGrouping()
-        for (r, s) in edits.reversed() where shouldChangeText(in: r, replacementString: s) {
-            replaceCharacters(in: r, with: s)
-            didChangeText()
+        // One step of the file's history (TextUndoHistories.swift).
+        let editAll = {
+            for (r, s) in edits.reversed() where self.shouldChangeText(in: r, replacementString: s) {
+                self.replaceCharacters(in: r, with: s)
+                self.didChangeText()
+            }
         }
-        undoManager?.endUndoGrouping()
+        if let owner { owner.asOneUndoStep(editAll) } else { editAll() }
         var carets: [NSRange] = []
         var delta = 0
         for (r, s) in edits {
@@ -214,6 +251,8 @@ final class SourceTextView: NSTextView {
     override func insertText(_ string: Any, replacementRange: NSRange) {
         // The empty editor takes no typing (P-071).
         guard owner?.showsNoDocument != true else { return }
+        owner?.undoTyping += 1   // a "Typing" step (TextUndoHistories.swift)
+        defer { owner?.undoTyping -= 1 }
         let s = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
         if multipleRanges.count > 1, replacementRange.location == NSNotFound {
             editEachSelection { ($0, s) }
@@ -225,13 +264,24 @@ final class SourceTextView: NSTextView {
         if typed { owner?.didTypeCharacter(s) }
     }
 
+    /// Input-method text is typing too.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        owner?.undoTyping += 1
+        defer { owner?.undoTyping -= 1 }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
     /// Return indents by the code's structure.
     override func insertNewline(_ sender: Any?) {
+        owner?.undoTyping += 1
+        defer { owner?.undoTyping -= 1 }
         if owner?.typeNewline() == true { return }
         super.insertNewline(sender)
     }
 
     override func deleteBackward(_ sender: Any?) {
+        owner?.undoTyping += 1   // Delete Backward is typing, as in AppKit's text view
+        defer { owner?.undoTyping -= 1 }
         guard multipleRanges.count > 1 else {
             if owner?.deleteAutomaticPair() == true { return }
             super.deleteBackward(sender)
@@ -273,9 +323,15 @@ final class SourceTextView: NSTextView {
         return ok
     }
 
-    /// Records each edit (range and old text) for incremental highlighting.
+    /// Records each edit (range and old text) for incremental highlighting,
+    /// and as a step of the file's undo history: the text view's own
+    /// registration is off (TextUndoHistories.swift).
     override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
+        let um = undoManager
+        um?.disableUndoRegistration()
         let ok = super.shouldChangeText(in: range, replacementString: replacementString)
+        um?.enableUndoRegistration()
+        if ok, let replacementString { owner?.recordUndo(range, replacementString) }
         if ok {
             owner?.noteEdit(range: range, replacement: replacementString ?? "")
             owner?.notePredictionEdit(range: range, replacement: replacementString ?? "")
@@ -339,12 +395,16 @@ final class SourceTextView: NSTextView {
     /// (`TypingRules.tab`); without a file, Tab inserts one indentation step.
     override func insertTab(_ sender: Any?) {
         guard owner?.showsNoDocument != true else { return }   // P-071: nothing to indent
+        owner?.undoTyping += 1
+        defer { owner?.undoTyping -= 1 }
         if owner?.typeTab(backward: false) == true { return }
         insertText(Preferences.shared.indentUnit, replacementRange: selectedRange())
     }
 
     override func insertBacktab(_ sender: Any?) {
         guard owner?.showsNoDocument != true else { return }
+        owner?.undoTyping += 1
+        defer { owner?.undoTyping -= 1 }
         if owner?.typeTab(backward: true) == true { return }
         super.insertBacktab(sender)
     }
@@ -359,15 +419,6 @@ final class SourceTextView: NSTextView {
             NSRect(x: x, y: rect.minY, width: bounds.width - x, height: rect.height).fill()
             NSColor.tertiaryLabelColor.setFill()
             NSRect(x: x, y: rect.minY, width: 1, height: rect.height).fill()
-        }
-        for line in foldedStartLines {
-            guard let r = lineIndex.range(ofLine: line), let end = segmentRects(NSRange(location: NSMaxRange(r), length: 0)).first
-                ?? segmentRects(NSRange(location: max(r.location, NSMaxRange(r) - 1), length: 1)).first else { continue }
-            let token = NSRect(x: end.maxX + 6, y: end.minY + 1, width: 26, height: max(end.height - 2, 12))
-            NSColor.systemYellow.withAlphaComponent(0.35).setFill()
-            NSBezierPath(roundedRect: token, xRadius: 4, yRadius: 4).fill()
-            let dots = NSAttributedString(string: "⋯", attributes: [.font: Theme.font, .foregroundColor: NSColor.secondaryLabelColor])
-            dots.draw(at: NSPoint(x: token.midX - dots.size().width / 2, y: token.midY - dots.size().height / 2))
         }
         let sel = selectedRange()
         for p in Placeholders.ranges(in: string) {
@@ -397,13 +448,8 @@ final class SourceTextView: NSTextView {
         // Find matches and symbol instances over the current-line band, so
         // the one on the caret's line shows too (row 227).
         // A rename boxes its occurrences instead (P-084, +Rename.swift).
-        for m in findMatches where owner?.isShowingRenameBoxes != true {
-            let isCurrent = m == currentFindMatch
-            (isCurrent ? NSColor.systemYellow : NSColor.systemYellow.withAlphaComponent(0.3)).setFill()
-            for r in segmentRects(m) where r.intersects(rect) {
-                NSBezierPath(roundedRect: r.insetBy(dx: -1, dy: 0), xRadius: 2, yRadius: 2).fill()
-            }
-        }
+        drawFoldTokens(in: rect)   // P-057, over the current-line band (+Folding.swift)
+        drawMatches(in: rect)   // P-072: instances boxed (+Folding.swift)
         drawDisplayExtras(in: rect)
         drawReviewMarks(in: rect)
         drawMultipleRanges(in: rect)
@@ -545,10 +591,7 @@ final class JumpBar: NSView {
         modeMenu = nil
         if !modes.isEmpty {
             let pop = NSPopUpButton(frame: .zero, pullsDown: false)
-            pop.addItems(withTitles: modes)
-            pop.autoenablesItems = false
-            for item in pop.itemArray where disabledModes.contains(item.title) { item.isEnabled = false }
-            pop.selectItem(withTitle: selectedMode)
+            fillModeMenu(pop)   // JumpBar+Menus.swift: the spec's groups and glyphs (editor-depth-observed.md §1)
             pop.isBordered = false
             pop.font = .systemFont(ofSize: 11)
             pop.controlSize = .small
@@ -725,10 +768,9 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     }()
     /// A change copied from another editor on the same file is being made.
     var isMirroringEdit = false
-    /// The text storage's characters changed with no change notification
-    /// yet (Undo and Redo send none; +TextUndo.swift).
-    var storageChangedOutsideEdit = false
-    var undoStorageObserver: NSObjectProtocol?
+    /// Typing is going on (> 0): its changes join the file's open
+    /// "Typing" step (+TextUndo.swift).
+    var undoTyping = 0
     public var pathComponents: [(String, String)] = [] {
         didSet {
             jumpBar.pathState.fileName = fileURL?.lastPathComponent
@@ -822,7 +864,7 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     public var onPredictionStatus: ((PredictionSession.Status) -> Void)?
     public var predictionOtherFiles: (() -> [(path: String, text: String)])?
     public var predictionPath: ((URL) -> String)?
-    let completionPopup = CompletionPopupView(frame: NSRect(x: 0, y: 0, width: 380, height: 160))
+    let completionPopup = CompletionPopupView(frame: NSRect(x: 0, y: 0, width: CGFloat(CompletionListLayout.width), height: 160))
     public var isShowingCompletions: Bool { completionPopup.superview != nil }
     public var completions: CompletionModel { completionPopup.model }
 
@@ -848,14 +890,17 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     /// The comparison (code review) view, over the text when shown.
     public let comparison = ComparisonView()
     public var isShowingComparison: Bool { !comparison.isHidden }
-    private var findBarHeight: NSLayoutConstraint!
+    var findBarHeight: NSLayoutConstraint!
+    /// The find bar's slide (+FindBarSlide.swift, P-079).
+    public let findBarSlide = FindBarSlide()
     public private(set) var find = EditorFind()
     /// Brace regions of the current text, and the folded ones (by start line).
     public private(set) var foldRegions: [FoldRegion] = []
     public internal(set) var foldedStarts: Set<Int> = []
     /// Lines currently hidden by folds.
     public private(set) var hiddenLines: Set<Int> = []
-    public var isShowingFindBar: Bool { findBarHeight.constant > 0 }
+    /// Open or opening (closing counts as closed).
+    public var isShowingFindBar: Bool { findBarSlide.isRunning ? findBarSlide.target > 0 : findBarHeight.constant > 0 }
     let scrollView: NSScrollView = EditorScrollView()   // the top bounce (editor-area.md §D.4), 1:1 line wheels (§D.3)
     let textView: SourceTextView
     let gutter: GutterView
@@ -964,6 +1009,8 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         findBar.onStep = { [weak self] f in self?.findStep(forward: f) }
         findBar.onReplace = { [weak self] all in all ? self?.replaceAll() : self?.replaceCurrent() }
         findBar.onDone = { [weak self] in self?.hideFindBar() }
+        findBar.onMode = { [weak self] replace in self?.showFindBar(replace: replace) }
+        findBar.onFindPanelAction = { [weak self] tag in self?.performFind(tag: tag) }   // fix round bug 2
         findBar.clipsToBounds = true
         comparison.isHidden = true
         findBar.wantsLayer = true
@@ -1019,7 +1066,6 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         findBarHeight.isActive = true
         findBar.isHidden = true   // P-203
         view = root
-        observeTextStorageForUndo()   // +TextUndo.swift
         prefsObserver = NotificationCenter.default.addObserver(forName: Preferences.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyPreferences() }
         }
@@ -1175,17 +1221,15 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
 
     public func showFindBar(replace: Bool) {
         _ = view
-        findBar.isHidden = false
-        findBar.replaceRow.isHidden = !replace
-        findBarHeight.constant = replace ? 60 : 32
+        findBar.setReplace(replace)
+        slideFindBar(to: CGFloat(FindBarMetrics.height(replace: replace)))   // +FindBarSlide.swift (P-079)
         view.window?.makeFirstResponder(findBar.queryField)
         findChanged()
     }
 
     public func hideFindBar() {
-        findBarHeight.constant = 0
-        // Hidden, not only zero tall: out of the accessibility tree (P-203).
-        findBar.isHidden = true
+        // Slides away; hidden (out of the accessibility tree, P-203) at its end.
+        slideFindBar(to: 0)
         textView.findMatches = []
         textView.currentFindMatch = nil
         view.window?.makeFirstResponder(textView)
@@ -1196,9 +1240,7 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         _ = view
         findBar.queryField.stringValue = query
         findBar.replaceField.stringValue = replacement
-        findBar.style.selectItem(at: options.regularExpression ? 1 : 0)
-        findBar.match.selectItem(at: options.wholeWord ? 1 : 0)
-        findBar.caseMode.selectItem(at: options.ignoreCase ? 0 : 1)
+        findBar.options = options
         findChanged()
     }
 
@@ -1219,7 +1261,7 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     private func showFindState(select: Bool) {
         textView.findMatches = find.matches
         textView.currentFindMatch = find.currentRange
-        findBar.countLabel.stringValue = find.query.isEmpty ? "" : (find.matches.isEmpty ? "No matches" : "\((find.current ?? 0) + 1) of \(find.matches.count)")
+        findBar.showCount(query: find.query, matches: find.matches.count)
         if select, let r = find.currentRange {
             textView.setSelectedRange(r)
             textView.scrollRangeToVisible(r)
@@ -1256,7 +1298,7 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         }
         find.update(text: textView.string)
         showFindState(select: false)
-        findBar.countLabel.stringValue = "Replaced \(count)"
+        findBar.countLabel.stringValue = FindBarCount.replaced(count)
     }
 
     // MARK: Settings
@@ -1410,7 +1452,6 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         clearMultipleSelection()
         showsNoDocument = false
         textView.string = text
-        storageChangedOutsideEdit = false
         isDirty = shown?.isDirty ?? false
         enteredFile(url, text: text, reloaded: reloaded)
         reindex()
@@ -1465,7 +1506,6 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         clearMultipleSelection()
         showsNoDocument = false
         textView.string = text
-        storageChangedOutsideEdit = false
         textView.isEditable = false
         refreshSourceChanges()
         isDirty = false
@@ -1511,6 +1551,7 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
 
     func noteEdit(range: NSRange, replacement: String) {
         if !textView.issues.isEmpty { textView.issuesStale = true; gutter.marks.issuesStale = true }
+        moveIssues(range: range, replacement: replacement)   // bug 5 (+IssueLines.swift)
         noteEditForCompletion(range: range, replacement: replacement)
         let ns = textView.string as NSString
         let old = NSMaxRange(range) <= ns.length ? ns.substring(with: range) : ""
@@ -1521,9 +1562,9 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     public func textDidChange(_ notification: Notification) {
         symbolCache.symbols = nil
         isDirty = true
-        storageChangedOutsideEdit = false
         if !isMirroringEdit { textChangedForUndo() }   // +TextUndo.swift
         reindex()
+        caretLineAfterEdit()   // the line index is current now (+IssueLines.swift)
         rehighlight()
         updateDisplayExtras()
         refreshInlineComparison()
@@ -1557,8 +1598,12 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         let ns = textView.string as NSString
         let start = CompletionModel.wordStart(in: ns, before: caret)
         let pos = textView.lineIndex.position(at: caret)
+        // §6: after `Type(` the list is the initializer's parameter lists.
+        let lineStart = ns.lineRange(for: NSRange(location: max(0, caret - 1), length: 0)).location
+        let typeCall = caret > 0 && CompletionListLayout.isTypeCall(lineBeforeCaret: ns.substring(with: NSRange(location: lineStart, length: caret - lineStart)))
         Task {
-            let items = await provider(url, pos)
+            let all = await provider(url, pos)
+            let items = typeCall ? CompletionListLayout.parameterLists(all) : all
             guard !items.isEmpty, self.completionStillApplies(wordStart: start) else { return }
             // Typing may have gone on in the word: filter by all of it.
             let now = self.textView.selectedRange().location
@@ -1574,12 +1619,14 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         guard !m.visible.isEmpty else { return hideCompletions() }
         // Below the start of the word; the label column lines up with it.
         let anchor = textView.caretRect(at: m.wordStart) ?? NSRect(x: 40, y: 20, width: 0, height: 16)
-        let labelInset: CGFloat = 8 + ("M  " as NSString).size(withAttributes: [.font: Theme.boldFont]).width
-        let height = CompletionPopupView.height(rows: m.visible.count, hasDoc: completionPopup.hasDoc)
-        let inText = NSRect(x: max(0, anchor.minX - labelInset), y: anchor.maxY + 2, width: 380, height: height)
+        // P-081 (CompletionPopup.swift): 247 wide, the list then the detail pane.
+        let labelInset = CGFloat(CompletionListLayout.labelInset)
+        completionPopup.frame.size.width = CompletionPopupView.width
+        let height = completionPopup.preferredHeight()
         // Hosted above the scroll view (not inside the text view) so it is
-        // never clipped by, or drawn into, the text layout.
-        completionPopup.frame = view.convert(inText, from: textView)
+        // never clipped by, or drawn into, the text layout; kept inside the
+        // editor, above the line without room below (CompletionPopup.swift, bug 8).
+        completionPopup.frame = completionFrame(caret: anchor, labelInset: labelInset, height: height)
         if completionPopup.superview == nil { view.addSubview(completionPopup, positioned: .above, relativeTo: nil) }
     }
 
@@ -1697,7 +1744,9 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
         if symbolCache.symbols == nil, deferredIndex != nil { return }
         if symbolCache.symbols == nil { symbolCache.symbols = SymbolScanner.symbols(in: textView.string, language: language) }
         let best = DocumentSymbols.enclosing(symbolCache.symbols ?? [], line: currentLine, text: textView.string as NSString, index: textView.lineIndex)
-        jumpBar.symbolTitle = best?.name ?? "No Selection"
+        // P-075: the name with its argument labels, after its kind tile.
+        jumpBar.pathState.tile = best.map { b in SymbolTile(kind: b.kind, isMember: !(symbolCache.symbols ?? []).contains(b)) }
+        jumpBar.symbolTitle = best?.displayName ?? "No Selection"
     }
 
     /// The line of a declaration's closing brace (its own line when it has
@@ -1812,6 +1861,8 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     public var allFoldRegions: [FoldRegion] { foldRegions + commentRegions }
 
     func applyFolds() {
+        let motion = foldsWillChange()   // P-057, P-058 (+Folding.swift)
+        defer { foldsDidChange(motion) }
         let all = allFoldRegions
         hiddenLines = Set(all.filter { foldedStarts.contains($0.startLine) }.flatMap { Array($0.hiddenLines) })
         foldSnapshot = (hiddenLines, textView.lineIndex)
@@ -1919,14 +1970,13 @@ public final class SourceEditorController: NSViewController, NSTextViewDelegate,
     public func setIssues(_ issues: [Diagnostic]) {
         let path = fileURL?.standardizedFileURL.path
         let mine = issues.filter { $0.location.map { URL(fileURLWithPath: $0.file).standardizedFileURL.path } == path }
-        let grouped = Dictionary(grouping: mine, by: { $0.location!.line })
-        // The same issues again (a breakpoint refresh) keep their stale state;
-        // new ones from a build or the language server replace it.
-        if grouped != textView.issues {
-            textView.issues = grouped
-            textView.issuesStale = false
-            gutter.marks.issuesStale = false
-        }
+        // Each issue keeps the line edits moved it to, and one a reload
+        // dropped stays dropped (+IssueLines.swift); the same issues again
+        // (a breakpoint refresh) keep their stale state.
+        placeIssues(mine)
+    }
+
+    func syncIssueMarks() {
         gutter.marks.issues = textView.issues.mapValues { list in list.contains { $0.severity == .error } ? .error : .warning }
         gutter.marks.fixable = Set(textView.issues.filter { $0.value.contains { !$0.fixIts.isEmpty } }.keys)
     }

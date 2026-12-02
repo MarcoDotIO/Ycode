@@ -209,6 +209,7 @@ public enum WorkspaceChrome {
         }
         _ = search(root, [])
         if trail.isEmpty {
+            if let sdk = sdkJumpPath(for: url, hideExtension: hideExtension) { return sdk }
             return [(workspaceName, "folder.badge.gearshape"), (jumpBarFileTitle(url.lastPathComponent, hideExtension: hideExtension), "doc.text")]
         }
         return trail.map { ($0.kind == .file ? jumpBarFileTitle($0.name, hideExtension: hideExtension) : $0.name, symbol(for: $0)) }
@@ -285,5 +286,19 @@ extension WorkspaceChrome {
             tokens: ["keyword": c("#C4246E"), "comment": c("#6A7084"), "docComment": c("#6A7084"), "string": c("#CA2B1C"),
                      "number": c("#0178B8"), "preprocessor": c("#FF9500"), "attribute": c("#A2845E"), "typeName": c("#9D31CF"),
                      "typeDeclaration": c("#007D9E"), "otherDeclaration": c("#006178")])
+    }
+}
+
+extension WorkspaceChrome {
+    /// An SDK header's jump-bar path (Open Quickly on an SDK class, fix round
+    /// 2): "SDK › Frameworks › Foundation › NSString.h", then the symbol.
+    /// Nil for a file that is not inside a framework's headers.
+    public static func sdkJumpPath(for url: URL, hideExtension: Bool) -> [(String, String)]? {
+        let parts = url.standardizedFileURL.pathComponents
+        guard let h = parts.lastIndex(where: { $0 == "Headers" || $0 == "PrivateHeaders" }), h > 0,
+              parts[h - 1].hasSuffix(".framework"), h + 1 < parts.count else { return nil }
+        let framework = String(parts[h - 1].dropLast(".framework".count))
+        return [("SDK", "folder.badge.gearshape"), ("Frameworks", "folder"), (framework, "shippingbox"),
+                (url.lastPathComponent, "doc.text")]   // the header keeps its extension
     }
 }

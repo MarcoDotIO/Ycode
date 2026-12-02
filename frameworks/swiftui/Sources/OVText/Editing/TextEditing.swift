@@ -62,34 +62,42 @@ public protocol TextEditingLayout {
 
 /// The text, selection, marked text and undo history of one editable text.
 public final class TextEditingModel {
-    public private(set) var characters: [Character]
-    public private(set) var selection = TextSelectionRange(caret: 0)
+    public internal(set) var characters: [Character]
+    public internal(set) var selection = TextSelectionRange(caret: 0)
     /// Uncommitted input-method text shown at the selection.
-    public private(set) var markedText = ""
+    public internal(set) var markedText = ""
     /// The cursor within `markedText` (characters).
-    public private(set) var markedCursor = 0
+    public internal(set) var markedCursor = 0
     /// When false, inserted newlines become spaces (single-line fields).
     public var allowsNewlines: Bool
     /// The layout used for vertical movement and visual lines.
     public var layout: (any TextEditingLayout)?
     /// Incremented on every change of the text.
-    public private(set) var revision = 0
+    public internal(set) var revision = 0
+    /// B6-OPENVIEWS (multi-cursor): the selections besides the primary
+    /// `selection`, in no particular order (`selections` sorts them).
+    var extras: [TextSelectionRange] = []
 
-    private struct Edit {
+    struct Edit {
         var range: Range<Int>        // range of `inserted` after the edit
         var removed: [Character]
         var inserted: [Character]
         var selectionBefore: TextSelectionRange
         var selectionAfter: TextSelectionRange
         var kind: Kind
+        /// The other selections before and after (multi-cursor edits).
+        var extrasBefore: [TextSelectionRange] = []
+        var extrasAfter: [TextSelectionRange] = []
+        /// The number of edits made by one multi-cursor action (1: one selection).
+        var batch = 1
         enum Kind { case typing, deleteBackward, deleteForward, other }
     }
 
-    private var undoStack: [[Edit]] = []
-    private var redoStack: [[Edit]] = []
+    var undoStack: [[Edit]] = []
+    var redoStack: [[Edit]] = []
     /// The kind of the open undo group (consecutive edits merge into it).
-    private var openGroup: Edit.Kind?
-    private var goalX: Double?
+    var openGroup: Edit.Kind?
+    var goalX: Double?
     /// Maximum number of undo groups kept.
     public var undoLimit = 200
 
@@ -138,6 +146,7 @@ public final class TextEditingModel {
         guard new != characters else { return }
         characters = new
         selection = TextSelectionRange(anchor: min(selection.anchor, new.count), head: min(selection.head, new.count))
+        extras = []
         markedText = ""
         markedCursor = 0
         undoStack.removeAll()
@@ -148,10 +157,12 @@ public final class TextEditingModel {
 
     // MARK: Selection
 
+    /// Sets the one selection (any other selections go: multi-cursor ends).
     public func setSelection(_ s: TextSelectionRange) {
         let c = TextSelectionRange(anchor: clamp(s.anchor), head: clamp(s.head))
-        if c != selection { breakUndoGroup() }
+        if c != selection || !extras.isEmpty { breakUndoGroup() }
         selection = c
+        extras = []
         goalX = nil
     }
 
@@ -208,6 +219,7 @@ public final class TextEditingModel {
 
     /// Moves the caret (or extends the selection) forward or backward.
     public func move(_ movement: TextMovement, forward: Bool, extending: Bool = false) {
+        if !extras.isEmpty { return moveEach(movement, forward: forward, extending: extending) }
         let from = selection.head
         var to: Int
         if !extending && !selection.isEmpty && movement == .character {
@@ -222,6 +234,7 @@ public final class TextEditingModel {
 
     /// Up (`lines` < 0) or down by visual lines, keeping the goal column.
     public func moveVertically(lines: Int, extending: Bool = false) {
+        if !extras.isEmpty { return moveEachVertically(lines: lines, extending: extending) }
         let from = selection.head
         var to: Int
         var x = goalX
@@ -335,6 +348,7 @@ public final class TextEditingModel {
         markedText = ""
         markedCursor = 0
         let typed = piece.count <= 2 && !piece.contains(where: \.isNewline)
+        if !extras.isEmpty { return insertEach(piece, typed: typed) }
         // Typing over a selection starts a step that the following keys join.
         if !selection.isEmpty { breakUndoGroup() }
         replace(selection.range, with: piece, kind: typed ? .typing : .other)
@@ -342,6 +356,7 @@ public final class TextEditingModel {
 
     /// Inserts pasted text (its own undo step).
     public func paste(_ s: String) {
+        if !extras.isEmpty { return pasteEach(s) }
         breakUndoGroup()
         markedText = ""
         replace(selection.range, with: filtered(s), kind: .other)
@@ -350,6 +365,7 @@ public final class TextEditingModel {
 
     /// Deletes the selection, or the character/word/line before the caret.
     public func deleteBackward(_ movement: TextMovement = .character) {
+        if !extras.isEmpty { return deleteEach(movement, forward: false) }
         if !selection.isEmpty {
             replace(selection.range, with: [], kind: .other)
             breakUndoGroup()
@@ -362,6 +378,7 @@ public final class TextEditingModel {
 
     /// Deletes the selection, or the character/word/line after the caret.
     public func deleteForward(_ movement: TextMovement = .character) {
+        if !extras.isEmpty { return deleteEach(movement, forward: true) }
         if !selection.isEmpty {
             replace(selection.range, with: [], kind: .other)
             breakUndoGroup()
@@ -373,10 +390,14 @@ public final class TextEditingModel {
     }
 
     /// The selected text, for the clipboard (nil when nothing is selected).
-    public func copy() -> String? { selection.isEmpty ? nil : selectedText }
+    public func copy() -> String? {
+        if !extras.isEmpty { return copyEach() }
+        return selection.isEmpty ? nil : selectedText
+    }
 
     /// Removes and returns the selected text.
     public func cut() -> String? {
+        if !extras.isEmpty { return cutEach() }
         guard !selection.isEmpty else { return nil }
         let s = selectedText
         breakUndoGroup()
@@ -396,7 +417,13 @@ public final class TextEditingModel {
 
     /// Shows an input method's uncommitted text (empty ends composition).
     public func setMarkedText(_ s: String, cursor: Int) {
-        if !s.isEmpty && markedText.isEmpty && !selection.isEmpty {
+        if !s.isEmpty && markedText.isEmpty && !extras.isEmpty && selections.contains(where: { !$0.isEmpty }) {
+            // Composition over several selections: they are emptied first;
+            // the marked text shows at the primary caret and the committed
+            // text goes to every caret (`insert`).
+            replaceEach({ $0.isEmpty ? nil : ($0.range, []) }, kind: .other)
+            breakUndoGroup()
+        } else if !s.isEmpty && markedText.isEmpty && !selection.isEmpty {
             replace(selection.range, with: [], kind: .other)
         }
         markedText = s
@@ -416,6 +443,7 @@ public final class TextEditingModel {
         for e in group.reversed() {
             characters.replaceSubrange(e.range, with: e.removed)
             selection = e.selectionBefore
+            extras = e.extrasBefore
         }
         redoStack.append(group)
         openGroup = nil
@@ -430,6 +458,7 @@ public final class TextEditingModel {
             let start = e.range.lowerBound
             characters.replaceSubrange(start..<(start + e.removed.count), with: e.inserted)
             selection = e.selectionAfter
+            extras = e.extrasAfter
         }
         undoStack.append(group)
         openGroup = nil
@@ -442,9 +471,9 @@ public final class TextEditingModel {
 
     // MARK: Internals
 
-    private func clamp(_ i: Int) -> Int { min(max(0, i), characters.count) }
+    func clamp(_ i: Int) -> Int { min(max(0, i), characters.count) }
 
-    private func filtered(_ s: String) -> [Character] {
+    func filtered(_ s: String) -> [Character] {
         if allowsNewlines { return Array(s) }
         return s.map { $0.isNewline ? " " : $0 }
     }

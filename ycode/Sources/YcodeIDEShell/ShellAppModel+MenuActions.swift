@@ -20,6 +20,7 @@ extension ShellAppModel {
         // File ▸ Save As…, Export…, Save As Workspace… (ShellFileCommands.swift, P-001).
         if let s = fileCommandState(action) { return (s, false) }
         if let s = newItemsMenuState(action) { return s }   // +NewItems.swift (P-022, P-187)
+        if let s = editorTabsMenuState(action) { return s }   // +EditorTabs.swift (P-063, P-032)
         switch action {
         // File: ⌘W closes the file, then the workspace; ⇧⌘W the window (P-008).
         case "closeTab:", "performClose:": return (workspace != nil, false)
@@ -65,6 +66,7 @@ extension ShellAppModel {
             requestSave(action)
             return true
         }
+        if performEditorTabsAction(action) { return true }   // +EditorTabs.swift (P-063, P-032)
         if performNewItemsAction(action) { return true }   // +NewItems.swift (P-022, P-187)
         switch action {
         case "closeTab:":
@@ -133,6 +135,7 @@ extension WorkspaceShellModel {
         c.editorKind = document == nil && structuredEditor == nil ? .other : editorKind
         c.editorPaneCount = panes.panes.count
         c.repositoryHasRemote = sourceControl.menuState.hasRemote
+        c.pasteboardHasText = MenuCoverage.clipboardHasText   // ShellMenuCoverage.swift (P-213)
         if let id = selection, let item = root.find(id: id) {
             c.hasNavigatorFileSelection = item.isFile
             c.projectSelection = item.isFile ? .file : .group

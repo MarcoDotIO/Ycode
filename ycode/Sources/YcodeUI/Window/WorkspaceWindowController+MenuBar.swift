@@ -96,6 +96,8 @@ extension WorkspaceWindowController {
             let i = (item.representedObject as? Int) ?? -1
             item.state = names.indices.contains(i) && names[i] == session.scheme ? .on : .off
             return names.indices.contains(i)
+        // Related Items always has its rows (P-076).
+        case #selector(showRelatedItemsMenu(_:)): return true
         case let a? where JumpBarMenu.action(a) != nil:
             return !jumpBarEntries(JumpBarMenu.action(a)!).isEmpty
         default: return validateProductMenuItem(item)
@@ -258,14 +260,14 @@ extension WorkspaceWindowController {
 
     // MARK: View ▸ Editor (⌃1–⌃6): the jump bar's menus from the keyboard
 
-    @objc public func showRelatedItemsMenu(_ sender: Any?) { popUpJumpBarMenu(.relatedItems) }
+    @objc public func showRelatedItemsMenu(_ sender: Any?) { popUpRelatedItemsMenu() }   // +B6Tabs.swift (P-076)
     @objc public func showPreviousHistoryMenu(_ sender: Any?) { popUpJumpBarMenu(.previousHistory) }
     @objc public func showPreviousFilesHistoryMenu(_ sender: Any?) { popUpJumpBarMenu(.previousFilesHistory) }
     @objc public func showNextHistoryMenu(_ sender: Any?) { popUpJumpBarMenu(.nextHistory) }
     @objc public func showNextFilesHistoryMenu(_ sender: Any?) { popUpJumpBarMenu(.nextFilesHistory) }
     @objc public func showTopLevelItemsMenu(_ sender: Any?) { popUpJumpBarMenu(.topLevelItems) }
     @objc public func showGroupFilesMenu(_ sender: Any?) { popUpJumpBarMenu(.groupFiles) }
-    @objc public func showDocumentItemsMenu(_ sender: Any?) { popUpJumpBarMenu(.documentItems) }
+    @objc public func showDocumentItemsMenu(_ sender: Any?) { popUpDocumentItemsMenu() }   // +B6Tabs.swift (P-074 §7)
 
     /// The entries of one jump-bar menu (`reference-ui-5.md` §6.1.3).
     public func jumpBarEntries(_ kind: JumpBarMenu) -> [JumpBarMenu.Entry] {
@@ -313,7 +315,7 @@ extension WorkspaceWindowController {
                 let i = NSMenuItem(title: e.title, action: #selector(jumpBarEntryChosen(_:)), keyEquivalent: "")
                 i.target = self
                 i.representedObject = e
-                if let p = e.path { i.image = NSWorkspace.shared.icon(forFile: p); i.image?.size = NSSize(width: 16, height: 16) }
+                if let p = e.path { i.image = NSWorkspace.shared.icon(forFile: p); i.image?.size = NSSize(width: 16, height: 16); i.showsImage() }   // +JumpBar+Menus.swift (macOS 27 SDK)
                 if !e.children.isEmpty {
                     let sub = NSMenu(title: e.title)
                     add(e.children, to: sub)

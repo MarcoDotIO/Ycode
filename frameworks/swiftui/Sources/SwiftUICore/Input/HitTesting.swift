@@ -21,6 +21,14 @@ package final class HitShapeState {
     package init(_ kind: Kind) { self.kind = kind }
 }
 
+/// A container whose children take presses in an order of their own
+/// (B6-OPENVIEWS: split views give their dividers' drag bands the press
+/// before the panes the bands overlap). The first node is tried first.
+@MainActor
+package protocol ChildHitOrdering {
+    func _hitOrder(_ children: [ViewNode]) -> [ViewNode]
+}
+
 /// Primitive state that wants hover updates (`onHover`, `onContinuousHover`).
 @MainActor
 package protocol HoverHandling: AnyObject {
@@ -110,6 +118,7 @@ package enum HitTesting {
            let m = (node.view as? any ModifierAccessing)?._anyModifier as? any LayerOrdering, m._secondaryIsBelow {
             order = node.children
         }
+        if let o = node.view as? any ChildHitOrdering { order = o._hitOrder(node.children) }
         for c in order {
             if let path = hit(c, p, mirror) { return [node] + path }
         }

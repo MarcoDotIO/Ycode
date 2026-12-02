@@ -26,6 +26,23 @@ public struct WorkspaceUserState: Codable, Equatable, Sendable {
     public var editorLayout: WorkspaceEditorLayout?
     /// The inspector's visibility and tab when the window closed (W7.1).
     public var inspector: WorkspaceInspectorState?
+    /// The Linux window's frame when it closed: x, y, width, height (x and y
+    /// nil where the window system gives no position: Wayland). P-034.
+    public var windowFrame: WindowFrame?
+
+    /// A window's frame as the user data keeps it.
+    public struct WindowFrame: Codable, Equatable, Sendable {
+        public var x: Double?
+        public var y: Double?
+        public var width: Double
+        public var height: Double
+        public init(x: Double?, y: Double?, width: Double, height: Double) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
 
     public init() {}
 

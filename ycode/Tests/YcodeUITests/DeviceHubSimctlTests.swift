@@ -125,10 +125,11 @@ import Testing
         defer { w.close() }
         click(hub.canvas.statusActionButton)
         await hub.lifecycleTask?.value
-        // Not a start failure: booted, the row and the canvas say so, nothing opened.
+        // Not a start failure: booted, the row and the canvas say so, nothing
+        // opened. The capsule says no viewer runs it (§I.19 rule 6).
         #expect(rec.actions == [["simctl", "boot", Self.udid]])
         #expect(hub.selected?.state == "Booted")
-        #expect(hub.canvas.stateDescription == "elsewhere: Running in the simulator viewer")
+        #expect(hub.canvas.stateDescription == "elsewhere: Running without a viewer")
         #expect(hub.canvas.lastBannerText == "No simulator viewer is installed. The device is running without a screen.")
         // Show in Viewer says the same and opens nothing.
         hub.canvas.showBanner("")
@@ -141,7 +142,8 @@ import Testing
     /// The hub's own words for a Mac simulator never name Apple's apps.
     static func expectNoAppleProductNames(_ hub: DevicesController) {
         var words = [DevicesController.showInViewerTitle, DevicesController.simctlRunningReason, DevicesController.simctlStoppedReason,
-                     SimctlDeviceControl.noViewerMessage] + ["Booted", "Shutdown", "Booting", "Shutting Down"].map(DevicesController.simctlStateText)
+                     SimctlDeviceControl.noViewerMessage, DevicesController.simctlLiveText, DevicesController.simctlNoViewerText]
+            + ["Booted", "Shutdown", "Booting", "Shutting Down"].map(DevicesController.simctlStateText)
         if let e = hub.canvas.elsewhereTexts { words += [e.detail, e.action] }
         words += hub.contextMenu(forRow: 0).items.map(\.title)
         for w in words {

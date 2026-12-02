@@ -73,11 +73,24 @@ public final class ToolTipPresenter {
     public init() {}
 
     /// Starts drawing Ycode's tooltips for the app (idempotent), and lets
-    /// `window` report pointer moves.
+    /// `window` report pointer moves. The app calls it at launch with no
+    /// window (beta 6: a window opened before any workspace, such as Device
+    /// Hub, shows Ycode's tooltips, not AppKit's); every window the app
+    /// shows then follows the pointer, key or not (`ToolTipTracker`).
     public func install(on window: NSWindow?) {
         window?.acceptsMouseMovedEvents = true
+        if let window { attach(to: window) }
         guard !isInstalled else { return }
         isInstalled = true
+        NSApp?.windows.forEach(attach(to:))
+        // A window shown later: when it becomes key or main, or comes on
+        // screen behind the key window.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSWindow.didChangeOcclusionStateNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                nonisolated(unsafe) let window = n.object as? NSWindow
+                MainActor.assumeIsolated { if let window { self?.attach(to: window) } }
+            })
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                                                .leftMouseDragged, .rightMouseDragged, .keyDown, .scrollWheel]) { [weak self] e in
             MainActor.assumeIsolated { self?.handle(e) }
@@ -99,6 +112,40 @@ public final class ToolTipPresenter {
         case .mouseMoved: pointerMoved(in: e.window, at: e.locationInWindow)
         default: dismiss()
         }
+    }
+
+    // MARK: Windows that are not key (beta 6)
+
+    /// Lets `window` report the pointer whether or not it is key. AppKit
+    /// sends moves only to the key window; a tracking area over the whole
+    /// window (its frame view, so the toolbar is in it) that is active
+    /// whenever the app is reports them for the others too, as AppKit's
+    /// own tooltips work in any window of the active app. Once per window;
+    /// the tooltip's panel and menus are left out.
+    public func attach(to window: NSWindow) {
+        guard !(window is ToolTipPanel), let frame = window.contentView?.superview ?? window.contentView else { return }
+        if frame.trackingAreas.contains(where: { ($0.owner as? ToolTipTracker)?.presenter === self }) { return }
+        let tracker = ToolTipTracker(presenter: self, window: window)
+        // A tracking area does not keep its owner: the frame view does.
+        var trackers = objc_getAssociatedObject(frame, &ToolTipTracker.key) as? [ToolTipTracker] ?? []
+        trackers.append(tracker)
+        objc_setAssociatedObject(frame, &ToolTipTracker.key, trackers, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        frame.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                             owner: tracker, userInfo: nil))
+    }
+
+    /// The tracker of `window` (tests).
+    func tracker(of window: NSWindow) -> ToolTipTracker? {
+        let frame = window.contentView?.superview ?? window.contentView
+        return frame?.trackingAreas.lazy.compactMap { $0.owner as? ToolTipTracker }.first { $0.presenter === self }
+    }
+
+    /// The pointer left `window` (its tracking area): a tip it asked for
+    /// starts to leave.
+    func pointerLeft(_ window: NSWindow?) {
+        guard window == nil || window === sourceWindow else { return }
+        session.pointerOverNothing(at: now())
+        update(at: now())
     }
 
     /// The pointer is at `p` (window coordinates) in `window`.
@@ -341,6 +388,33 @@ public final class ToolTipPresenter {
         }
         return n - 1
     }
+}
+
+/// Reports the pointer in one window to the presenter, key or not (its
+/// tracking area is active whenever the app is). The key window's moves
+/// reach the presenter through its event monitor as well; the session
+/// takes the same control twice as one.
+@MainActor
+final class ToolTipTracker: NSResponder {
+    nonisolated(unsafe) static var key = 0
+    weak var presenter: ToolTipPresenter?
+    weak var window: NSWindow?
+
+    init(presenter: ToolTipPresenter, window: NSWindow) {
+        self.presenter = presenter
+        self.window = window
+        super.init()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseMoved(with e: NSEvent) {
+        guard let window else { return }
+        presenter?.pointerMoved(in: window, at: e.window === window ? e.locationInWindow : window.mouseLocationOutsideOfEventStream)
+    }
+
+    override func mouseExited(with e: NSEvent) { presenter?.pointerLeft(window) }
 }
 
 /// The tooltip's panel: one line of text in a dark box with a 1-pt

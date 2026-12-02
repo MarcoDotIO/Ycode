@@ -14,6 +14,8 @@ public final class ShellOpenQuicklyModel {
     public var isShown = false
     public var query = "" { didSet { if query != oldValue { search() } } }
     public private(set) var results: [FuzzyMatch.Candidate] = []
+    /// Each result with its grouped alternates (P-087).
+    public private(set) var rows: [OpenQuicklyResultRow] = []
     public private(set) var selectedIndex = 0
     /// Bumped when the panel opens, so the view focuses its field.
     public private(set) var focusCount = 0
@@ -33,6 +35,7 @@ public final class ShellOpenQuicklyModel {
     public func show(root: NavigatorNode) {
         query = ""
         results = []
+        rows = []
         selectedIndex = 0
         isShown = true
         focusCount += 1
@@ -58,7 +61,14 @@ public final class ShellOpenQuicklyModel {
     }
 
     func search() {
-        results = query.trimmingCharacters(in: .whitespaces).isEmpty ? [] : FuzzyMatch.search(query, in: candidates)
+        // P-087: the SDK too (read once in the background; the search runs
+        // again when it is in), a file and its same-named symbol in one row.
+        let sdk = OpenQuicklySDK.current { [weak self] in
+            guard let self, self.isShown, !self.query.isEmpty else { return }
+            self.search()
+        }
+        rows = query.trimmingCharacters(in: .whitespaces).isEmpty ? [] : OpenQuicklyResultRow.search(query, project: candidates, sdk: sdk)
+        results = rows.map(\.candidate)
         selectedIndex = 0
     }
 

@@ -146,7 +146,7 @@ public final class SourceControlCoordinator {
         watch(repo)
         lastStatus = read.status
         hasRemote = !read.remotes.isEmpty
-        owner.navigator.setFileStatus(read.status)
+        owner.navigator.setFileStatus(owner.statusWithEdits(read.status))   // +B6Tabs.swift (P-069)
         owner.navigator.setRepository(name: repo.root.lastPathComponent, branches: read.branches,
                                       tags: read.tags, remotes: read.remotes, remoteBranches: read.remoteBranches)
         refresh()

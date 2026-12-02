@@ -1,4 +1,5 @@
 import AppKit
+import YcodeBuild
 import YcodeIDECore
 
 /// Editing ▸ Display rows drawn by the source editor
@@ -20,6 +21,20 @@ final class EditorDisplayState {
     var minimizedIssues = false
     var scrollObserver: NSObjectProtocol?
     var pending: DispatchWorkItem?
+    /// Code folding (+Folding.swift): the folded lines as drawn, the
+    /// motion in flight and the braces' flash.
+    var foldedLines: [Int: EditorFolding.FoldedLine] = [:]
+    var foldMotion: FoldMotionState?
+    /// The folds the drawn layout was made for (a change starts the motion).
+    var foldMotionFolded: Set<Int> = []
+    /// The ribbon's hovered region (its capsule: `EditorFolding.ribbonHover`).
+    var ribbonHover: FoldRegion?
+    /// The minimap's landmark layer (MinimapLandmarkView.swift, P-056).
+    var minimapLandmarks: MinimapLandmarkView?
+    /// The inline issues' lines through edits and reloads (bug 5).
+    var issueLines = IssueLineTracker<Diagnostic>()
+    /// The issues of the last pass, as handed in.
+    var issueInput: Set<Diagnostic> = []
 }
 
 extension SourceTextView {
@@ -30,7 +45,10 @@ extension SourceTextView {
             NSColor.separatorColor.setFill()
             for l in d.markLines {
                 guard let r = lineRect(l), r.insetBy(dx: 0, dy: -2).intersects(rect) else { continue }
-                NSRect(x: textContainerOrigin.x, y: r.minY, width: r.width - textContainerOrigin.x, height: 1).fill()
+                // P-055: from the line-number column (the gutter draws its
+                // part) to the text's end, not from the code column.
+                let end = owner?.textContainerEnd ?? r.width
+                NSRect(x: 0, y: r.minY, width: end, height: 1).fill()
             }
         }
         if !d.endifConditions.isEmpty {
@@ -124,6 +142,7 @@ extension SourceEditorController {
         let text = textView.string
         let code = fileURL != nil && displayLanguage.isCode
         d.markLines = code && p.showMarkSeparators ? EditorDisplayModel.markSeparatorLines(in: text) : []
+        gutter.markLines = Set(d.markLines)
         d.endifConditions = code && p.showEndifConditions ? EditorDisplayModel.endifConditions(in: text) : [:]
         d.inactive = code && p.dimInactiveCode ? EditorDisplayModel.inactiveLines(in: text) : []
         applyRenderingColors(code: code)
@@ -148,6 +167,7 @@ extension SourceEditorController {
                 tlm.addRenderingAttribute(.foregroundColor, value: c.withAlphaComponent(alpha), for: tr)
             }
         }
+        defer { hideFoldedText() }   // the text a fold token covers (+Folding.swift)
         if p.fadeDocCommentDelimiters || p.fadeCommentDelimiters {
             let tokens = SourceTokenizer(language: displayLanguage).tokens(in: storage.string)
             let delims = EditorDisplayModel.commentDelimiters(tokens, in: ns)
@@ -186,6 +206,10 @@ extension SourceEditorController {
             let covered = CGFloat(EditorMetrics.stickyHeaderHeight(rows: lines.count, lineHeight: Double(lineHeight)))
             lines = EditorDisplayModel.structureHeaderLines(foldRegions, topLine: line(at: top + covered), lineText: text)
         }
+        // A scope whose closing line has reached the header leaves it (fix
+        // round 3: its brace sat under the header, cut in half).
+        lines = StickyHeaderRule.trim(lines, regions: foldRegions, top: Double(top), lineTop: { [textView] l in textView.lineRect(l).map { Double($0.minY) } },
+                                      height: { Double(EditorMetrics.stickyHeaderHeight(rows: $0, lineHeight: Double(lineHeight))) })
         let storage = textView.textStorage
         let rows: [ScopeHeaderView.Row] = lines.compactMap { l in
             guard let r = textView.lineIndex.range(ofLine: l), let storage, NSMaxRange(r) <= storage.length else { return nil }

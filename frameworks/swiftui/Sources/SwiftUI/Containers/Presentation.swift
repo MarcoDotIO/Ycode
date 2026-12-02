@@ -704,7 +704,7 @@ extension View {
     /// Shows `content` in a pop-up window next to the view (R8 pop-ups).
     public func popover<Content: View>(isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
                                        arrowEdge: Edge? = nil, @ViewBuilder content: @escaping () -> Content) -> some View {
-        modifier(PopoverModifier(isPresented: isPresented, content: { AnyView(content()) }))
+        modifier(PopoverModifier(isPresented: isPresented, anchor: attachmentAnchor, edge: arrowEdge, content: { AnyView(content()) }))
     }
 
     public func popover<Item: Identifiable, Content: View>(item: Binding<Item?>,
@@ -712,7 +712,7 @@ extension View {
                                                            arrowEdge: Edge? = nil,
                                                            @ViewBuilder content: @escaping (Item) -> Content) -> some View {
         let presented = Binding<Bool>(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
-        return modifier(PopoverModifier(isPresented: presented, content: {
+        return modifier(PopoverModifier(isPresented: presented, anchor: attachmentAnchor, edge: arrowEdge, content: {
             item.wrappedValue.map { AnyView(content($0)) } ?? AnyView(EmptyView())
         }))
     }
@@ -732,10 +732,12 @@ public enum PopoverAttachmentAnchor: Sendable {
     case point(UnitPoint)
 }
 
-/// An anchor's source (bounds only).
+/// An anchor's source: the view's bounds or a rectangle in them.
 public struct Anchor<Value> {
     public struct Source: Sendable {
+        var rect: CGRect?
         public static var bounds: Source { Source() }
+        public static func rect(_ r: CGRect) -> Source { Source(rect: r) }
     }
 }
 
@@ -754,9 +756,12 @@ struct InspectorHost<Base: View, Content: View>: View {
     }
 }
 
-/// `popover`: a pop-up window below the view.
+/// `popover`: a pop-up window on the anchor's `edge` (B6-OPENVIEWS: placed
+/// by `PopoverFit`, kept inside the window, with an arrow at the anchor).
 struct PopoverModifier: PrimitiveModifier {
     let isPresented: Binding<Bool>
+    var anchor: PopoverAttachmentAnchor = .rect(.bounds)
+    var edge: Edge?
     let content: () -> AnyView
 
     private final class Box {
@@ -777,11 +782,18 @@ struct PopoverModifier: PrimitiveModifier {
             node.graph.queuePreferenceAction { [weak node] in
                 guard let node, node.isAlive, box.handle.map({ !$0.isDismissed }) != true,
                       let f = HitTesting.frame(of: node, mirrorWidth: nil) else { return }
-                let chrome = AnyView(PopoverChrome(content: make()))
-                box.handle = popups.presentPopup(content: chrome, origin: CGPoint(x: f.minX, y: f.maxY + 6), anchor: f, minWidth: 0,
-                                                 chrome: .plain, fallbackKeys: nil, onDismiss: {
-                                                     if binding.wrappedValue { binding.wrappedValue = false }
-                                                 })
+                var a = f
+                switch anchor {
+                case .rect(let source):
+                    if let r = source.rect { a = CGRect(x: f.minX + r.minX, y: f.minY + r.minY, width: r.width, height: r.height) }
+                case .point(let u):
+                    a = CGRect(x: f.minX + f.width * u.x, y: f.minY + f.height * u.y, width: 0, height: 0)
+                }
+                let geometry = PopoverGeometry()
+                let chrome = AnyView(PopoverChrome(content: make(), geometry: geometry))
+                box.handle = popups.presentPopover(content: chrome, anchor: a, edge: edge, geometry: geometry, onDismiss: {
+                    if binding.wrappedValue { binding.wrappedValue = false }
+                })
             }
         } else if !presented && open {
             box.handle?.dismiss()
@@ -799,17 +811,26 @@ extension PopoverModifier: GraphInputComparable {
     nonisolated func _isGraphInputEqual(to other: Any) -> Bool { false }
 }
 
-/// A popover's frame (Ycode): the sheet colour, a hairline, 12-point padding.
+/// A popover's frame (Ycode): the sheet colour, 12-point padding; since
+/// B6-OPENVIEWS a rounded body (17 pt, `popovers.md` §11.1) with the
+/// 26 × 11 arrow at the anchor once placed (`PopoverFit`).
 struct PopoverChrome: View {
     let content: AnyView
+    var geometry: PopoverGeometry?
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let palette = ControlPalette(scheme)
+        let fit = geometry?.fit
+        let ah = fit == nil ? 0 : PopoverFit.arrowHeight
         content
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(palette.sheetBackground)
-            .overlay { Rectangle().strokeBorder(palette.outline, lineWidth: 1).allowsHitTesting(false) }
+            .padding(.top, fit?.edge == .bottom ? ah : 0)
+            .padding(.bottom, fit?.edge == .top ? ah : 0)
+            .padding(.leading, fit?.edge == .trailing ? ah : 0)
+            .padding(.trailing, fit?.edge == .leading ? ah : 0)
+            .clipShape(PopoverOutline(fit: fit))
+            .background { PopoverOutline(fit: fit).fill(palette.sheetBackground) }
     }
 }
 

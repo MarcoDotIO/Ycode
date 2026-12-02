@@ -19,6 +19,11 @@ struct JumpBarPathView<Last: View>: View {
     /// The file the path ends at: its component shows the project
     /// navigator's icon for it, a language's logo (council round 8, row 200).
     var fileName: String?
+    /// A segment's menu (P-074) and what choosing a row does; nil: static text.
+    var segmentMenu: ((Int) -> [JumpBarMenuItem])?
+    var choose: ((JumpBarMenuItem.Action) -> Void)?
+    /// A segment's menu trigger (⌃4 the first, ⌃5 the file's).
+    var segmentTrigger: ((Int) -> MenuTrigger?)?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -53,9 +58,24 @@ struct JumpBarPathView<Last: View>: View {
                 }
                 .layoutValue(key: JumpBarPathRole.self, value: .icon(pair.offset))
                 JumpBarClip(background: background) {
-                    Text(verbatim: pair.element.title).font(ShellFonts.small)
-                        .foregroundStyle(isActive ? c.label : c.secondaryLabel).lineLimit(1).fixedSize()
+                    if let segmentMenu, let choose {
+                        // The segment's menu opens on mouse-down (P-074).
+                        Menu {
+                            JumpBarMenuRows(items: segmentMenu(pair.offset), choose: choose)
+                        } label: {
+                            Text(verbatim: pair.element.title).font(ShellFonts.small)
+                                .foregroundStyle(isActive ? c.label : c.secondaryLabel).lineLimit(1).fixedSize()
+                        }
+                        .menuStyle(.borderlessButton)
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .modifier(OptionalMenuTrigger(trigger: segmentTrigger?(pair.offset)))
                         .shellTarget("jump path title \(pair.offset)")
+                    } else {
+                        Text(verbatim: pair.element.title).font(ShellFonts.small)
+                            .foregroundStyle(isActive ? c.label : c.secondaryLabel).lineLimit(1).fixedSize()
+                            .shellTarget("jump path title \(pair.offset)")
+                    }
                 }
                 .layoutValue(key: JumpBarPathRole.self, value: .title(pair.offset))
                 // The title's first letter, measured only: the narrowest cut
@@ -64,13 +84,8 @@ struct JumpBarPathView<Last: View>: View {
                     .accessibilityHidden(true)
                     .layoutValue(key: JumpBarPathRole.self, value: .initial(pair.offset))
             }
-            if edited {
-                // The unsaved changes' mark.
-                Circle().fill(c.secondaryLabel).frame(width: 6, height: 6)
-                    .help("Unsaved changes")
-                    .shellTarget("edited mark")
-                    .layoutValue(key: JumpBarPathRole.self, value: .mark)
-            }
+            // No mark for unsaved changes: the window title says " — Edited"
+            // and the macOS jump bar has none (P-069).
             if hasLast {
                 if !components.isEmpty { JumpBarChevron(active: isActive).layoutValue(key: JumpBarPathRole.self, value: .chevron) }
                 JumpBarClip(background: background) { last() }

@@ -21,14 +21,20 @@ import Foundation
 public struct ToolbarFit: Equatable, Sendable {
     /// The editor-mode group may sit in the overflow menu.
     public var editorModesInOverflow = false
+    /// The editor-mode group is one Editor Mode pop-up in the toolbar
+    /// (`window-layout.md` §2: the first thing that gives way, at 1350 with
+    /// both areas shown; `ToolbarOverflow.editorModesFoldBelow`). Beta 6.
+    public var editorModesFolded = false
     /// The scheme capsule shows glyphs only.
     public var schemeGlyphsOnly = false
     /// The cap on the activity view's mark and text (nil: its whole
     /// subtitle). The view's leading pad, which follows the system's gap
     /// before it, comes on top and is not part of the steps.
     public var activityWidth: CGFloat?
-    public init(editorModesInOverflow: Bool = false, schemeGlyphsOnly: Bool = false, activityWidth: CGFloat? = nil) {
+    public init(editorModesInOverflow: Bool = false, schemeGlyphsOnly: Bool = false, activityWidth: CGFloat? = nil,
+                editorModesFolded: Bool = false) {
         self.editorModesInOverflow = editorModesInOverflow
+        self.editorModesFolded = editorModesFolded
         self.schemeGlyphsOnly = schemeGlyphsOnly
         self.activityWidth = activityWidth
     }
@@ -60,6 +66,22 @@ public struct ToolbarFit: Equatable, Sendable {
     /// subtitle truncates before them, as the reference's does (≈ 1125 pt
     /// against "»" at ≈ 937 in round 12 (a)); once they are forced the
     /// steps start there.
+    /// Beta 6: before the scheme's titles go, the editor-mode group folds
+    /// into one pop-up (§2); `foldModes` (the content section is below
+    /// `ToolbarOverflow.editorModesFoldBelow`) starts the steps folded.
+    public static func steps(activityNatural: CGFloat, forced: Set<String>, foldModes: Bool) -> [ToolbarFit] {
+        var out = steps(activityNatural: activityNatural, forced: forced)
+        guard !forced.contains(editorModesItem) else { return out }
+        for i in out.indices where !out[i].editorModesInOverflow { out[i].editorModesFolded = true }
+        if !foldModes {
+            // The full row first, then the fold alone.
+            var none = ToolbarFit()
+            none.forcedOverflow = out[0].forcedOverflow
+            out.insert(none, at: 0)
+        }
+        return out
+    }
+
     public static func steps(activityNatural: CGFloat, forced: Set<String>) -> [ToolbarFit] {
         let rest = forced.subtracting([editorModesItem])
         func caps(_ base: ToolbarFit) -> [ToolbarFit] {

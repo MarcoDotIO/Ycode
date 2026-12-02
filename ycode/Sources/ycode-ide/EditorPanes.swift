@@ -20,41 +20,30 @@ struct EditorPanesView: View {
         let p = model.panes
         let c = ShellColors(scheme)
         let lanes = p.laneGroups
-        // Equal shares, as the macOS editor area equalizes its splits; a
-        // lane of several panes stacks them across the split (P-064).
-        GeometryReader { geo in
+        // OpenViews' split views (L-147): equal shares when a pane is added
+        // or removed, as the macOS editor area equalizes its splits, and
+        // 1-point dividers the pointer can drag; a lane of several panes
+        // stacks them across the split (P-064).
+        Group {
             if p.sideBySide {
-                HStack(spacing: 0) {
-                    ForEach(Array(lanes.enumerated()), id: \.element.id) { lane in
-                        if lane.offset > 0 { Hairline(color: c.separator, vertical: true) }
-                        let w = Self.share(lane.offset, of: lanes.count, along: geo.size.width)
-                        VStack(spacing: 0) {
-                            ForEach(Array(lane.element.panes.enumerated()), id: \.element.id) { row in
-                                if row.offset > 0 { Hairline(color: c.separator) }
-                                EditorPaneView(model: model, pane: row.element, closable: p.isSplit)
-                                    .frame(height: Self.share(row.offset, of: lane.element.panes.count, along: geo.size.height))
-                            }
+                HSplitView {
+                    ForEach(lanes) { lane in
+                        VSplitView {
+                            ForEach(lane.panes) { pane in EditorPaneView(model: model, pane: pane, closable: p.isSplit) }
                         }
-                        .frame(width: w)
                     }
                 }
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(lanes.enumerated()), id: \.element.id) { lane in
-                        if lane.offset > 0 { Hairline(color: c.separator) }
-                        let h = Self.share(lane.offset, of: lanes.count, along: geo.size.height)
-                        HStack(spacing: 0) {
-                            ForEach(Array(lane.element.panes.enumerated()), id: \.element.id) { col in
-                                if col.offset > 0 { Hairline(color: c.separator, vertical: true) }
-                                EditorPaneView(model: model, pane: col.element, closable: p.isSplit)
-                                    .frame(width: Self.share(col.offset, of: lane.element.panes.count, along: geo.size.width))
-                            }
+                VSplitView {
+                    ForEach(lanes) { lane in
+                        HSplitView {
+                            ForEach(lane.panes) { pane in EditorPaneView(model: model, pane: pane, closable: p.isSplit) }
                         }
-                        .frame(height: h)
                     }
                 }
             }
         }
+        .splitDividerColor(c.separator)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: p.panes.map(\.id)) { _, ids in PaneControllers.keep(panes: Set(ids)) }
     }
@@ -85,9 +74,8 @@ struct EditorPaneView: View {
         VStack(spacing: 0) {
             JumpBar(model: model, pane: closable ? pane : nil, isActive: focused || !closable, closable: closable)
             JumpBarRule()
-            if focused, model.findBar.isShown, model.editor != nil {
-                EditorFindBarView(bar: model.findBar, model: model)
-                Hairline(color: c.separator)
+            if focused, model.editor != nil {
+                EditorFindBarSlot(model: model)   // EditorBars.swift: slides (P-079)
             }
             if focused, let editor = model.editor {
                 EditorBanner(model: model, document: editor)
@@ -130,11 +118,17 @@ struct EditorPaneView: View {
             // Nothing open: the editor's background alone, no minimap,
             // separator or scroll lane (editor-area.md E.5, row 74; "No
             // Selection" is the jump bar's); beside another pane, "No
-            // Editor" (P-066).
-            NoEditorPlaceholder(shown: EditorPanePlaceholder.shows(paneCount: model.panes.panes.count), colors: c)
-                .contentShape(Rectangle())
-                .onTapGesture { model.focusPane(pane.id) }
-                .shellTarget("no selection")
+            // Editor" (P-066); in a new tab, the Start Page (P-032).
+            // A new tab's Start Page, and the Start Page of a pane emptied
+            // beside another (P-066, fix round 2).
+            if model.showsStartPage || EditorPanePlaceholder.shows(paneCount: model.panes.panes.count) {
+                StartPageView(model: model, colors: c)
+            } else {
+                NoEditorPlaceholder(shown: EditorPanePlaceholder.shows(paneCount: model.panes.panes.count), colors: c)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.focusPane(pane.id) }
+                    .shellTarget("no selection")
+            }
         }
     }
 
@@ -156,7 +150,8 @@ struct EditorPaneView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { model.focusPane(pane.id) }
         case .none:
-            NoEditorPlaceholder(shown: EditorPanePlaceholder.shows(paneCount: model.panes.panes.count), colors: c)
+            // An empty pane beside another shows the Start Page too (P-066, fix round 2).
+            StartPageView(model: model, colors: c, takesFocus: false)
                 .contentShape(Rectangle())
                 .onTapGesture { model.focusPane(pane.id) }
         }
@@ -186,6 +181,9 @@ struct SourcePaneText: View {
                 // Editor ▸ Minimap and Editor Options ▸ Minimap (P-065).
                 if Preferences.shared.showMinimap {
                     Minimap(controller: controller, colors: c, palette: palette, width: Minimap.width(forPane: geo.size.width))
+                        .overlay(alignment: .trailing) {   // P-056 (MinimapLandmarkLayer.swift)
+                            MinimapLandmarkLayer(controller: controller, colors: c, palette: palette, width: Minimap.width(forPane: geo.size.width))
+                        }
                 }
             }
         }

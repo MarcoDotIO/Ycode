@@ -35,6 +35,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.0.0-beta.6" date="2026-12-01" type="development">
+      <description>
+        <p>Sixth beta: the editor in depth and its overlays. Folding, the minimap, several insertion points, editor tabs and the Start Page, jump-bar menus and Related Items, the find bar, completion, Quick Help, rename and Open Quickly now follow Xcode on both IDEs. The Linux IDE gains the Bookmark and Find navigators, a working File inspector and many more working menu items.</p>
+      </description>
+    </release>
     <release version="1.0.0-beta.5" date="2026-11-24" type="development">
       <description>
         <p>Fifth beta: motion, popovers and window layout. Panels slide with Xcode's timings; the scheme and destination choosers and Quick Help are popovers; windows and the toolbar narrow as in Xcode; the navigators gain filtering, drag and drop and rename in place; Device Hub starts simulators, and the new ycrun tool runs Ycode's simulators from the command line. The Linux IDE draws its panel slides several times faster.</p>

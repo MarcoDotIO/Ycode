@@ -119,6 +119,17 @@ public final class SDLWindow: PlatformWindow {
         _ = sdl.SetWindowSize(handle, Int32((size.width / k).rounded()), Int32((size.height / k).rounded()))
     }
 
+    /// B6-OPENVIEWS: the minimum follows the content (`contentMinSize`); a
+    /// smaller window grows to it.
+    public func setMinimumSize(_ size: CGSize) {
+        guard !isClosed else { return }
+        setSizeLimits(minimum: size, maximum: nil)
+        let now = self.size
+        if now.width < size.width - 0.5 || now.height < size.height - 0.5 {
+            setSize(CGSize(width: max(now.width, size.width), height: max(now.height, size.height)))
+        }
+    }
+
     /// The resize limits (points; `.infinity` unbounded).
     func setSizeLimits(minimum: CGSize?, maximum: CGSize?) {
         let k = pointsPerCoordinate
@@ -130,6 +141,16 @@ public final class SDLWindow: PlatformWindow {
     public func minimize() {
         guard !isClosed else { return }
         _ = sdl.MinimizeWindow(handle)
+    }
+
+    public func setScreenOrigin(_ origin: CGPoint) {
+        guard !isClosed else { return }
+        _ = sdl.SetWindowPosition(handle, Int32(origin.x.rounded()), Int32(origin.y.rounded()))
+    }
+
+    public func restoreFromMinimized() {
+        guard !isClosed, flags & OV_SDL_WINDOW_MINIMIZED != 0 else { return }
+        _ = sdl.RestoreWindow(handle)
     }
 
     /// SDL's window position (X11: screen pixels; Wayland gives none).
@@ -804,6 +825,34 @@ public final class SDLBackend: PlatformBackend {
     }
 
     public func openExternally(_ url: URL) -> Bool { sdl.OpenURL(url.absoluteString) }
+
+    /// B6-OPENVIEWS: system cursors, made once each and kept.
+    private var cursorHandles: [PlatformCursor: OpaquePointer] = [:]
+    private var currentCursor = PlatformCursor.arrow
+
+    public func setCursor(_ cursor: PlatformCursor) {
+        guard cursor != currentCursor else { return }
+        let handle: OpaquePointer?
+        if let h = cursorHandles[cursor] {
+            handle = h
+        } else {
+            let kind: SDL_SystemCursor
+            switch cursor {
+            case .arrow: kind = SDL_SYSTEM_CURSOR_DEFAULT
+            case .iBeam: kind = SDL_SYSTEM_CURSOR_TEXT
+            case .pointingHand: kind = SDL_SYSTEM_CURSOR_POINTER
+            case .resizeLeftRight: kind = SDL_SYSTEM_CURSOR_EW_RESIZE
+            case .resizeUpDown: kind = SDL_SYSTEM_CURSOR_NS_RESIZE
+            case .crosshair: kind = SDL_SYSTEM_CURSOR_CROSSHAIR
+            case .move: kind = SDL_SYSTEM_CURSOR_MOVE
+            case .notAllowed: kind = SDL_SYSTEM_CURSOR_NOT_ALLOWED
+            }
+            handle = sdl.CreateSystemCursor(kind)
+            if let handle { cursorHandles[cursor] = handle }
+        }
+        guard let handle else { return }
+        if sdl.SetCursor(handle) { currentCursor = cursor }
+    }
 
     public func shutdown() {
         settingsReader?.stop()

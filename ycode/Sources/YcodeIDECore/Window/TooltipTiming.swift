@@ -8,21 +8,21 @@ import Foundation
 /// once the 350 ms hold is over (no fade, no new delay); a click, a drag or
 /// a key removes it at once.
 ///
-/// These supersede `Motion.tooltipDelay`, `Motion.tooltipHold` and
-/// `Motion.tooltipFade` (B5-MOTION's catalogue still carries the earlier
-/// 1.6 s / 290 ms / 310 ms values).
+/// The values are the motion catalogue's (`Motion.tooltipDelay`,
+/// `tabTooltipDelay`, `tooltipHold`, `tooltipFade`, `tooltipBelowPointer`),
+/// one source for both IDEs.
 public enum TooltipTiming {
     /// From the pointer's arrival to the tooltip (toolbar and IDE controls).
-    public static let delay = 1.56
+    public static let delay = Motion.tooltipDelay
     /// An editor tab's rich tooltip (§8 table; not re-measured in round 12).
-    public static let tabDelay = 1.1
+    public static let tabDelay = Motion.tabTooltipDelay
     /// After the pointer leaves: how long the tooltip stays.
-    public static let hold = 0.350
+    public static let hold = Motion.tooltipHold
     /// Then: the linear fade to nothing.
-    public static let fade = 0.460
+    public static let fade = Motion.tooltipFade
     /// Placement: the tooltip's left edge at the pointer's x, its top this
     /// far below the pointer (§8).
-    public static let belowPointer = 18.0
+    public static let belowPointer = Motion.tooltipBelowPointer
 
     /// The opacity `t` seconds after the pointer left the control.
     public static func opacity(afterLeave t: Double) -> Double {

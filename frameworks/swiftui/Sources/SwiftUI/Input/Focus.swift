@@ -175,11 +175,15 @@ package protocol TextInputClient: AnyObject {
     /// and performing it.
     func canPerform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) -> Bool
     func perform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?)
+    /// B6-OPENVIEWS round 2: the Edit menu item's title for `command` (nil:
+    /// the standard title), such as "Undo Typing".
+    func menuTitle(for command: StandardEditCommand) -> String?
 }
 
 extension TextInputClient {
     package func canPerform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) -> Bool { false }
     package func perform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) {}
+    package func menuTitle(for command: StandardEditCommand) -> String? { nil }
 }
 
 /// The focusable views of a window and which one has focus.
@@ -350,6 +354,10 @@ package final class WindowServices {
     package let contextMenus = ContextMenuCenter()
     /// The tooltip shown in the window (R13, `help(_:)`).
     package let tooltips = TooltipCenter()
+    /// The pointer's shape over the window (B6-OPENVIEWS, `pointerStyle`).
+    package let pointerStyles = PointerStyleCenter()
+    /// The window's own commands (B6-OPENVIEWS round 2, `windowControls`).
+    package var windowControls: WindowControls?
     /// The window's style, buttons, behaviours and on-demand menu bar
     /// (B5-OPENVIEWS, WindowStyle.swift).
     package let windowChrome = WindowChromeState()
@@ -429,6 +437,10 @@ package protocol PopupPresenting: AnyObject {
     /// Closes the pop-ups this window presented (P-212: a submenu, when the
     /// pointer rests on another row of its menu).
     func dismissChildPopups()
+    /// B6-OPENVIEWS: a popover on `anchor`'s `edge`, placed by `PopoverFit`
+    /// inside the window (its fit is written to `geometry` before it shows).
+    func presentPopover(content: AnyView, anchor: CGRect, edge: Edge?, geometry: PopoverGeometry,
+                        onDismiss: @escaping () -> Void) -> PopupHandle?
 }
 
 /// The frame a pop-up's content gets: a menu's, or none (popovers bring
@@ -437,6 +449,12 @@ package enum PopupChrome { case menu, plain }
 
 extension PopupPresenting {
     package func dismissChildPopups() {}
+
+    package func presentPopover(content: AnyView, anchor: CGRect, edge: Edge?, geometry: PopoverGeometry,
+                                onDismiss: @escaping () -> Void) -> PopupHandle? {
+        presentPopup(content: content, origin: CGPoint(x: anchor.minX, y: anchor.maxY + 6), anchor: anchor, minWidth: 0,
+                     chrome: .plain, fallbackKeys: nil, onDismiss: onDismiss)
+    }
 
     func presentPopup(content: AnyView, origin: CGPoint, minWidth: CGFloat, chrome: PopupChrome,
                       fallbackKeys: ((KeyEvent) -> Bool)?, onDismiss: @escaping () -> Void) -> PopupHandle? {

@@ -158,6 +158,8 @@ package struct AccessibilityAttributes {
     /// (Escape) (B5-OPENVIEWS; council rows 98, 130).
     package var isDefaultButton: Bool?
     package var isCancelButton: Bool?
+    /// B6-OPENVIEWS round 2: `accessibilityRoleDescription(_:)`.
+    package var roleDescription: String?
 
     package init() {}
 
@@ -183,6 +185,7 @@ package struct AccessibilityAttributes {
         r.isExpanded = inner.isExpanded ?? isExpanded
         r.isDefaultButton = inner.isDefaultButton ?? isDefaultButton
         r.isCancelButton = inner.isCancelButton ?? isCancelButton
+        r.roleDescription = inner.roleDescription ?? roleDescription
         return r
     }
 
@@ -190,7 +193,7 @@ package struct AccessibilityAttributes {
         label == nil && value == nil && hint == nil && identifier == nil && addTraits.isEmpty && removeTraits.isEmpty
             && hidden == nil && children == nil && role == nil && sortPriority == nil && headingLevel == nil
             && actions.isEmpty && adjust == nil && rangeValue == nil && isExpanded == nil && isDefaultButton == nil
-            && isCancelButton == nil
+            && isCancelButton == nil && roleDescription == nil
     }
 }
 
@@ -220,6 +223,19 @@ extension View {
     public func accessibilityHint(_ hintKey: LocalizedStringKey) -> some View { accessibilityHint(Text(hintKey)) }
     @_disfavoredOverload
     public func accessibilityHint<S: StringProtocol>(_ hint: S) -> some View { accessibilityAttributes { $0.hint = String(hint) } }
+
+    /// OpenViews (not SwiftUI API; AppKit's `accessibilityRoleDescription`):
+    /// how assistive technology names the element's kind ("source editor",
+    /// "editor tab") instead of its role's standard name. On Linux it is the
+    /// AT-SPI object's localized role name and its `roledescription`
+    /// attribute (B6-OPENVIEWS round 2, for B6-TEXT).
+    public func accessibilityRoleDescription(_ description: String) -> some View {
+        accessibilityAttributes { $0.roleDescription = description }
+    }
+
+    public func accessibilityRoleDescription(_ description: Text) -> some View {
+        accessibilityRoleDescription(description.plainString)
+    }
 
     public func accessibilityIdentifier(_ identifier: String) -> some View {
         accessibilityAttributes { $0.identifier = identifier }

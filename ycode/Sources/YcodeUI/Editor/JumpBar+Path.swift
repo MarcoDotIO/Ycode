@@ -50,6 +50,13 @@ extension JumpBar {
     /// colour (row 145).
     func addPathLast(_ title: String) {
         if !pathState.parts.isEmpty { stack.addArrangedSubview(JumpBarChevronView(active: isActivePane)) }
+        // The declaration's kind tile before its name (P-075, JumpBar+Menus.swift).
+        pathState.tileView = nil
+        if let tile = pathState.tile, title != WorkspaceChrome.jumpBarNoSymbol {
+            let v = JumpBarSymbolTileView(tile: tile)
+            stack.addArrangedSubview(v)
+            pathState.tileView = v
+        }
         let label = pathLabel(title)
         stack.addArrangedSubview(label)
         pathState.last = label
@@ -81,7 +88,9 @@ extension JumpBar {
         guard !parts.isEmpty || pathState.last != nil else { return false }
         guard let firstView = parts.first.map({ $0.icon ?? $0.title }) ?? pathState.last, bounds.width > 0 else { return false }
         let firstInk = convert(firstView.frame, from: firstView.superview).minX + Self.leadPad(of: firstView)
-        let room = Double(pathInkLimit - firstInk)
+        // The symbol's kind tile and its gap stay whole with the last item (P-075).
+        let tileRoom = pathState.tileView.map { _ in SymbolTile.side + SymbolTile.gap } ?? 0
+        let room = Double(pathInkLimit - firstInk) - tileRoom
         let model = parts.map {
             JumpBarPathLayout.Part(icon: $0.icon.map { Double($0.slotWidth) }, title: Double($0.title.ink.width), initial: Double($0.title.initialInk))
         }
@@ -106,6 +115,8 @@ extension JumpBar {
         typealias L = JumpBarPathLayout
         let base: CGFloat
         switch (a, b) {
+        case (is JumpBarSymbolTileView, _): base = CGFloat(SymbolTile.gap)
+        case (is JumpBarChevronView, is JumpBarSymbolTileView): base = CGFloat(L.chevronToIcon)
         case (is JumpBarIconView, is FadingTruncationLabel): base = CGFloat(L.iconToTitle)
         case (is JumpBarChevronView, is JumpBarIconView): base = CGFloat(L.chevronToIcon)
         case (is JumpBarChevronView, _): base = CGFloat(L.chevronToTitle)
@@ -126,7 +137,7 @@ extension JumpBar {
     /// The path's ink extents in the bar's coordinates, left to right
     /// (tests): each visible view's ink.
     var pathInk: [(view: NSView, minX: CGFloat, maxX: CGFloat)] {
-        stack.arrangedSubviews.filter { !$0.isHidden && ($0 is JumpBarIconView || $0 is JumpBarChevronView || $0 is FadingTruncationLabel) }.map { v in
+        stack.arrangedSubviews.filter { !$0.isHidden && ($0 is JumpBarIconView || $0 is JumpBarChevronView || $0 is FadingTruncationLabel || $0 is JumpBarSymbolTileView) }.map { v in
             let f = convert(v.frame, from: v.superview)
             let a = f.minX + v.alignmentRectInsets.left
             if let l = v as? FadingTruncationLabel { return (v, a + l.ink.minX, a + l.ink.minX + (l.inkCut ?? l.ink.width)) }
@@ -144,11 +155,21 @@ final class JumpBarPathState {
     var parts: [JumpBar.PathPart] = []
     var last: FadingTruncationLabel?
     var fit: JumpBarPathLayout.Fit?
+    /// The symbol's kind tile (P-075) and its view while shown.
+    var tile: SymbolTile?
+    var tileView: JumpBarSymbolTileView?
+    /// A segment was pressed: the window opens its menu (P-074).
+    var onSegment: ((JumpBar.Segment, NSRect) -> Void)?
+    /// The segment whose menu is open (its tint).
+    var pressed: JumpBar.Segment?
+    /// Menus asked for so far (tests).
+    var menuRequests = 0
 
     func reset() {
         parts = []
         last = nil
         fit = nil
+        tileView = nil
     }
 }
 

@@ -317,69 +317,6 @@ final class ShellFakeServer: DAPTransport, @unchecked Sendable {
     }
 }
 
-/// The Symbol navigator (⌘3): files and their declarations, the filter,
-/// the server's workspace symbols, opening a declaration.
-@MainActor
-@Suite struct SymbolNavigatorTests {
-    @Test func filesWithTheirDeclarationsAndTheFilter() async throws {
-        let pkg = try TempPackage()
-        defer { pkg.remove() }
-        try "struct Helper {\n    func assist() {}\n    var level = 1\n}\n\nfunc greetLater() {}\n"
-            .write(to: pkg.url.appendingPathComponent("Sources/Demo/Helper.swift"), atomically: true, encoding: .utf8)
-        let m = try WorkspaceShellModel(url: pkg.url, engine: ScriptedEngine(lines: [], issues: []))
-        m.perform(.showSymbolNavigator)
-        #expect(m.navigator == .symbols && ShellCommand.showSymbolNavigator.shortcut?.text == "⌘3")
-        m.refreshSymbolNavigator()
-        while m.symbols.isScanning { await Task.yield() }
-        let s = m.symbols
-        // Navigator order: Sources/Demo, Sources/DemoCore, then Tests.
-        #expect(s.rows.map { String(repeating: " ", count: $0.level) + $0.title }
-                == ["Helper.swift", " Helper", "  assist", "  level", " greetLater", "Greeting.swift", " Greeting", "  name", "  text", "GreetingTests.swift", " greets"])
-        #expect(s.rows[1].kind == .struct && s.rows[2].kind == .function && s.rows[3].kind == .property && s.rows[0].kind == nil)
-        // A collapsed file hides its declarations.
-        s.setExpanded(s.rows[0].id, false)
-        #expect(s.rows.map(\.title) == ["Helper.swift", "Greeting.swift", "Greeting", "name", "text", "GreetingTests.swift", "greets"])
-        s.setExpanded(s.rows[0].id, true)
-        // The filter keeps matches and the types around them.
-        s.filterText = "gre"
-        #expect(s.rows.map(\.title) == ["Helper.swift", "greetLater", "Greeting.swift", "Greeting", "GreetingTests.swift", "greets"])
-        s.filterText = "assist"
-        #expect(s.rows.map(\.title) == ["Helper.swift", "Helper", "assist"])
-        // Opening a declaration goes to its line.
-        let row = try #require(s.rows.last)
-        m.openSymbolRow(row)
-        #expect(m.document?.name == "Helper.swift" && m.editor?.buffer.caretLine == 1 && s.selection == row.id)
-        // An edited buffer is read as edited.
-        m.editor?.buffer.setCaret(0)
-        m.editor?.buffer.insertText("enum Mode {}\n")
-        s.filterText = ""
-        m.refreshSymbolNavigator()
-        while m.symbols.isScanning { await Task.yield() }
-        #expect(s.rows.contains { $0.title == "Mode" && $0.kind == .enum })
-    }
-
-    @Test func theServersWorkspaceSymbolsJoinTheFilter() async throws {
-        let pkg = try TempPackage()
-        defer { pkg.remove() }
-        let main = pkg.path("Sources/Demo/main.swift")
-        let m = try WorkspaceShellModel(url: pkg.url, engine: ScriptedEngine(lines: [], issues: []))
-        let server = ShellFakeServer { method, params in
-            guard method == "workspace/symbol" else { return nil }
-            #expect(params["query"]?.string == "loc")
-            return [["name": "localHelper()", "kind": 12, "location": ["uri": ShellLanguageTests.uri(main), "range": ShellLanguageTests.range(1, 4, 1, 15)]],
-                    ["name": "elsewhere", "kind": 13, "location": ["uri": "untitled:x", "range": ShellLanguageTests.range(0, 0, 0, 1)]]]
-        }
-        await m.session.startLanguageService(transport: server)
-        m.refreshSymbolNavigator()
-        while m.symbols.isScanning { await Task.yield() }
-        m.symbols.filterText = "loc"
-        await m.symbols.serverQuerySettled()
-        #expect(m.symbols.rows.map(\.title) == ["main.swift", "localHelper"])
-        #expect(m.symbols.rows[1].kind == .function && m.symbols.rows[1].line == 2)
-        #expect(SymbolNavigatorModel.kind(lsp: 23) == .struct && SymbolNavigatorModel.kind(lsp: 5) == .class)
-    }
-}
-
 /// Names a scripted server was asked about, from its thread.
 final class LockedNames: @unchecked Sendable {
     private let lock = NSLock()

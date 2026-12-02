@@ -41,6 +41,13 @@ final class WindowPopupPresenter: PopupPresenting {
                                  fallbackKeys: fallbackKeys, onDismiss: onDismiss)
     }
 
+    func presentPopover(content: AnyView, anchor: CGRect, edge: Edge?, geometry: PopoverGeometry,
+                        onDismiss: @escaping () -> Void) -> PopupHandle? {
+        guard let host, let window else { return nil }
+        return host.presentPopup(from: window, content: content, origin: CGPoint(x: anchor.minX, y: anchor.maxY), anchor: anchor,
+                                 minWidth: 0, chrome: .plain, popover: (edge, geometry), onDismiss: onDismiss)
+    }
+
     func dismissChildPopups() {
         guard let host, let window else { return }
         for p in host.windows where p.isPopup && p.popupOwner === window { host.closePopup(p) }
@@ -98,6 +105,7 @@ extension AppHost {
 
     func presentPopup(from owner: WindowHost, content: AnyView, origin requested: CGPoint, anchor: CGRect? = nil, minWidth: CGFloat,
                       chrome kind: PopupChrome = .menu, fallbackKeys: ((KeyEvent) -> Bool)? = nil,
+                      popover: (edge: Edge?, geometry: PopoverGeometry)? = nil,
                       onDismiss: @escaping () -> Void) -> PopupHandle? {
         // One pop-up per owner window at a time: a new one replaces the
         // owner's existing pop-ups.
@@ -143,10 +151,22 @@ extension AppHost {
             offset.y += main.popupOrigin.y
             main = o
         }
-        let area = main.platform.popupArea ?? CGRect(origin: .zero, size: main.size)
-        let placed = PopupPlacement.origin(requested.offsetBy(offset), size: size, anchor: anchor.map { $0.offsetBy(dx: offset.x, dy: offset.y) },
-                                           area: area)
-        let origin = CGPoint(x: placed.x - offset.x, y: placed.y - offset.y)
+        var origin: CGPoint
+        if let popover, let anchor {
+            // B6-OPENVIEWS piece 4: popovers stay inside the window (not
+            // the display around it), on the anchor's edge, arrow at it.
+            let windowArea = CGRect(origin: .zero, size: main.size)
+            let fit = PopoverFit.place(body: size, anchor: anchor.offsetBy(dx: offset.x, dy: offset.y), edge: popover.edge, area: windowArea)
+            popover.geometry.fit = fit
+            size = CGSize(width: fit.frame.width.rounded(.down), height: fit.frame.height.rounded(.down))
+            origin = CGPoint(x: fit.frame.minX.rounded() - offset.x, y: fit.frame.minY.rounded() - offset.y)
+            guard size.width > 0, size.height > 0 else { return nil }
+        } else {
+            let area = main.platform.popupArea ?? CGRect(origin: .zero, size: main.size)
+            let placed = PopupPlacement.origin(requested.offsetBy(offset), size: size, anchor: anchor.map { $0.offsetBy(dx: offset.x, dy: offset.y) },
+                                               area: area)
+            origin = CGPoint(x: placed.x - offset.x, y: placed.y - offset.y)
+        }
 
         let config = WindowConfiguration(title: "", size: size, resizable: false, vulkan: false,
                                          highPixelDensity: true, popupParent: owner.platform.id, popupOrigin: origin)
@@ -172,6 +192,7 @@ extension AppHost {
         w.popupOnDismiss = onDismiss
         w.services.clipboard = backend.clipboard
         w.services.popups = WindowPopupPresenter(host: self, window: w)
+        w.services.pointerStyles.apply = { [weak backend] c in backend?.setCursor(c) }
         w.onPopupKey = { [weak self, weak w] k in
             guard let self, let w else { return false }
             switch k.key {
@@ -254,6 +275,7 @@ extension AppHost {
                                 onDismiss: @escaping () -> Void) -> PopupHandle {
         let ws = owner.size
         let o = CGPoint(x: max(0, min(origin.x, ws.width - size.width)), y: max(0, min(origin.y, ws.height - size.height)))
+        let size = CGSize(width: min(size.width, ws.width), height: min(size.height, ws.height))
         let id = (owner.overlayPopups.map(\.id).max() ?? 0) + 1
         let handle = PopupHandle { [weak owner] in
             guard let owner else { return }

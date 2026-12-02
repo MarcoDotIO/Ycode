@@ -144,7 +144,12 @@ struct WindowRootView: View, PrimitiveView {
             case AnyHashable("bottom"): bottom = c.lower()
             case AnyHashable("commands"): break
             default:
-                if let layer = c.lower().first { layers.append(layer) }
+                if let layer = c.lower().first {
+                    layers.append(layer)
+                    // B6-OPENVIEWS round 2: a tooltip is placed in the
+                    // window, not in content smaller than it.
+                    if key == AnyHashable("tooltip"), !layer.behavior.isEmpty { presenting = true }
+                }
             }
         }
         var root = base ?? .empty()
@@ -225,6 +230,12 @@ package final class WindowHost {
     /// resizes from its edges, its active state, the on-demand menu bar's
     /// reveal timer and a pending Alt tap.
     package internal(set) var isResizable = true
+    /// B6-OPENVIEWS: `windowResizability(.contentMinSize)`.
+    package internal(set) var tracksContentMinSize = false
+    /// The minimum last given to the window system, and the pass it was
+    /// measured in.
+    package private(set) var contentMinimumSize: CGSize?
+    private var contentMinimumPass = -1
     /// P-139, L-072: the Settings window closes on ⌘W (Ctrl+W) and Escape
     /// when nothing in it takes the key; set by the host.
     var closeByKey: (() -> Void)?
@@ -244,6 +255,8 @@ package final class WindowHost {
         self.sceneID = sceneID
         services = WindowServices()
         baseEnvironment = environment
+        let controls = WindowControls()
+        services.windowControls = controls
         self.content = content
         self.chrome = chrome
         self.commands = commands
@@ -288,6 +301,7 @@ package final class WindowHost {
                 platform.stopTextInput()
             }
         }
+        controls.window = self
     }
 
     /// The caret rectangle last given to the input method (the candidate
@@ -377,6 +391,23 @@ package final class WindowHost {
             services.focus.sync()
             if !isPopup { focusedValues.recompute(focused: services.focus.focusedNode) }
         }
+        syncContentMinimumSize()
+    }
+
+    /// B6-OPENVIEWS (`contentMinSize`; window-layout.md §4.1: the
+    /// workspace window stops at ≈ 503 pt with the inspector shown and
+    /// ≈ 410 pt without): after a layout pass, the content's answer to a
+    /// zero proposal is the window's minimum. Measurements of unchanged
+    /// subtrees are memoised, so only what changed is measured again.
+    func syncContentMinimumSize() {
+        guard tracksContentMinSize, !isPopup, graph.passCount != contentMinimumPass, let root = graph.layoutResult?.root else { return }
+        contentMinimumPass = graph.passCount
+        let s = root.sizeThatFits(ProposedViewSize(width: 0, height: 0))
+        guard s.width.isFinite, s.height.isFinite else { return }
+        let m = CGSize(width: s.width.rounded(.up), height: s.height.rounded(.up))
+        guard m != contentMinimumSize else { return }
+        contentMinimumSize = m
+        platform.setMinimumSize(m)
     }
 
     var needsFrame: Bool { graph.needsUpdate || graph.isAnimating || needsDisplay || services.hasFrameCallbacks }
@@ -401,7 +432,7 @@ package final class WindowHost {
         if applyPreferredColorScheme() { graph.update() }
         services.focus.sync()
         if !isPopup { focusedValues.recompute(focused: services.focus.focusedNode) }
-        if graph.needsUpdate { update() }
+        if graph.needsUpdate { update() } else { syncContentMinimumSize() }
         if animating || passes != graph.passCount || needsDisplay {
             needsDisplay = false
             presentedFrames += 1
@@ -498,6 +529,7 @@ package final class WindowHost {
         case .moved: break
         }
         gestures.pointer(sample(p), isPressed: !pressedPointers.isEmpty)
+        services.pointerStyles.pointerPressed(!pressedPointers.isEmpty)
     }
 
     /// Keys of a pop-up window: Escape (and Left in a submenu) closes it,
@@ -908,8 +940,16 @@ package final class AppHost: RunLoopClient {
         let actions = commandActions(box)
         env._appCommands = actions
         var size = scene.defaultSize ?? defaultWindowSize
-        if (isSettings || scene.sizesToContent) && scene.defaultSize == nil {
-            // Settings windows take their content's ideal size (Ycode's rule).
+        var settingsMinimum: CGSize?
+        if isSettings {
+            // Settings windows take their content's ideal size (Ycode's
+            // rule), which stays their minimum; B6-OPENVIEWS round 2 (for
+            // B6-MOTION): a `defaultSize` opens them at that size, never
+            // below the ideal size.
+            let ideal = idealSize(of: scene.content(), environment: env, minimum: CGSize(width: 360, height: 200))
+            settingsMinimum = ideal
+            size = scene.defaultSize.map { CGSize(width: max($0.width, ideal.width), height: max($0.height, ideal.height)) } ?? ideal
+        } else if scene.sizesToContent && scene.defaultSize == nil {
             size = idealSize(of: scene.content(), environment: env, minimum: CGSize(width: 360, height: 200))
         }
         var config = WindowConfiguration(title: isSettings && scene.title.isEmpty ? "Settings" : scene.title, size: size,
@@ -918,7 +958,7 @@ package final class AppHost: RunLoopClient {
             // P-139: the Settings window resizes from its content's size
             // (macOS: from 710 × 452), in height and in width (B4-POLISH:
             // the reference widens to 900 and more).
-            config.minimumSize = size
+            config.minimumSize = settingsMinimum ?? size
             config.maximumSize = CGSize(width: CGFloat.infinity, height: .infinity)
         }
         // B5-OPENVIEWS: hidden title bars and plain windows draw their own
@@ -947,7 +987,9 @@ package final class AppHost: RunLoopClient {
         box.window = w
         w.services.clipboard = backend.clipboard
         w.services.popups = WindowPopupPresenter(host: self, window: w)
+        w.services.pointerStyles.apply = { [weak backend] c in backend?.setCursor(c) }
         w.isResizable = config.resizable
+        w.tracksContentMinSize = scene.tracksContentMinSize && config.resizable
         if isSettings {
             // L-072: ⌘W and Escape close it, as the window's close button does.
             w.closeByKey = { [weak self, weak w] in

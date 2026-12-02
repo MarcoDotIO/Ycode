@@ -41,10 +41,10 @@ struct SourceEditorView: View {
         // again (they change rarely; typing does not change them).
         let matches = mine && bar.isShown ? bar.matches : []
         let currentMatch = bar.current
-        let issues = mine ? model.editorIssues : [:]
+        let issues = mine ? (B6TextWalkOverrides.issues ?? model.editorIssues) : [:]
         let debugMarks = model.debug.marks(for: c.document.path)
         let scm = model.sourceControl
-        let changes = scm.changeRegionsPath != nil && scm.changeRegionsPath == c.document.path ? scm.changeRegions : []
+        let changes = B6TextWalkOverrides.changes ?? (scm.changeRegionsPath != nil && scm.changeRegionsPath == c.document.path ? scm.changeRegions : [])
         let diamonds = mine ? model.testDiamonds : [:]
         // The rename's occurrences (they change rarely, as the matches).
         let highlights = mine ? model.languageFeatures.highlights : []
@@ -68,12 +68,14 @@ struct SourceEditorView: View {
             painter.instances = instances
             painter.coverage = coverage
             painter.renameEdited = renameEdited
+            MinimapLandmarkState.of(c).issues = issues   // the minimap's issue marks (P-072)
             painter.draw(&ctx, size: size)
             PaneRestore.frameDrawn(c)   // a restored pane's first line (W7.1)
         }
         content(canvas)
             .contentShape(Rectangle())
             .background { WindowOriginReader(controller: c) }
+            .overlay { EditorOverlayLayer(controller: c, model: model, isFocusedPane: mine) }   // CompletionListOverlay.swift (P-206, P-085)
             #if os(Linux)
             .textSurfacePointer { e in
                 switch e {
@@ -84,6 +86,7 @@ struct SourceEditorView: View {
                     // (on a breakpoint: its editor).
                     if let m = c.connection?.pointerModifiers, DebugGutter.commandClick(p, modifiers: m, controller: c, model: model)
                         || SymbolClick.handle(p, modifiers: m, controller: c, model: model) { return }
+                    if c.ribbonPress(p) { return }   // the folding ribbon (+Folding.swift)
                     c.pointerChanged(start: p, location: p, time: t, shift: c.connection?.pointerModifiers.contains(.shift) ?? false)
                 case .moved(let p, _): c.pointerChanged(start: p, location: p, time: 0, shift: false)
                 case .up, .cancelled: c.pointerEnded()
@@ -136,7 +139,10 @@ struct SourceEditorView: View {
                     model.checkOpenFilesOnDisk()
                 }
             }
-            .onContinuousHover { phase in DebugGutter.hover(phase, controller: c, model: model) }
+            .onContinuousHover { phase in
+                DebugGutter.hover(phase, controller: c, model: model)
+                if case .active(let p) = phase { c.ribbonHover(at: p) } else { c.ribbonHover(at: nil) }
+            }
             .contextMenu {
                 // A breakpoint under the pointer: its own menu (DebugEditors.swift).
                 if let b = model.debug.gutterMenuBreakpoint(file: c.document.path) {
@@ -245,6 +251,15 @@ struct SourceEditorPainter {
     func font(_ c: SourceEditorController) -> Font { ShellFonts.editor(c.fontSize) }
 
     mutating func draw(_ ctx: inout GraphicsContext, size: CGSize) {
+        // A fold's motion draws the open layout in moving pieces (+Folding).
+        if let m = controller.foldProgress {
+            drawFoldMotion(&ctx, size: size, folding: m.folding, progress: m.progress, moving: m.moving)
+        } else {
+            drawContent(&ctx, size: size)
+        }
+    }
+
+    mutating func drawContent(_ ctx: inout GraphicsContext, size: CGSize) {
         let c = controller
         let b = c.buffer
         let f = font(c)
@@ -260,6 +275,8 @@ struct SourceEditorPainter {
         c.measure.proportional = docCommentMeasure(measuring, c)   // +DocComments.swift (P-054)
         #endif
         let lines = c.visibleLines(height: size.height)
+        // Lines inside a fold take no row and are not drawn (+Folding).
+        let shown = c.folds.hidden.isEmpty ? Array(lines) : lines.filter { !c.isFolded($0) }
         let lh = c.lineHeight
         let textX = c.textOrigin - c.left
         func top(_ n: Int) -> CGFloat { c.lineTop(n) - c.top }
@@ -272,12 +289,15 @@ struct SourceEditorPainter {
         if b.selection.isEmpty {
             ctx.fill(band, with: .color(bandColor))
         }
-        for n in lines {
+        // P-072: an issue line's tint, from the number column to the text's end.
+        for n in shown {
             if let i = issues[n + 1] {
-                let tint = (i.isError ? Color.red : Color.yellow).opacity(0.13)
-                ctx.fill(Path(CGRect(x: 0, y: top(n), width: size.width, height: lh)), with: .color(tint))
+                let x = CGFloat(EditorAnnotationLook.tintStart)
+                ctx.fill(Path(CGRect(x: x, y: top(n), width: size.width - x, height: lh)),
+                         with: .color(hex(EditorAnnotationLook.tint(error: i.isError, dark: colors.dark))))
             }
         }
+        drawMarkRules(&ctx, lines: shown, width: size.width)   // P-055 (+Folding)
         DebugGutter.drawStoppedLine(&ctx, debug, lines: lines, top: top, lineHeight: lh, width: size.width)
 
         // Find matches.
@@ -299,8 +319,10 @@ struct SourceEditorPainter {
         }
 
         // The instances of the symbol at the insertion point.
+        // Thin rounded boxes, no fill (P-072, row 227).
         for h in instances where h.length > 0 {
-            fillRange(&ctx, h.location..<(h.location + h.length), lines: lines, color: Color.yellow.opacity(0.3), textX: textX)
+            fillRange(&ctx, h.location..<(h.location + h.length), lines: lines,
+                      color: palette.foreground.color.opacity(EditorAnnotationLook.instanceOutlineInk), textX: textX, outline: true)
         }
 
         // The occurrences of a symbol being renamed: boxed, as the macOS
@@ -319,13 +341,14 @@ struct SourceEditorPainter {
         if !b.selection.isEmpty {
             fillRange(&ctx, b.selection.range, lines: lines, color: palette.selection.color, textX: textX)
         }
+        drawOtherSelections(&ctx, lines: lines, textX: textX)   // P-061 (SourceEditorController+Selections.swift)
 
         drawEditorGuides(&ctx, lines: lines, textX: textX)   // +Guides.swift (P-065)
 
         // The text.
         let columnWidth = max(c.layout.advance, 1)
         let columns = max(0, Int(c.left / columnWidth) - 8)..<(Int((c.left + size.width) / columnWidth) + 8)
-        for n in lines {
+        for n in shown {
             let line = c.layout.displayLine(n, in: b, columns: columns)
             let y = top(n) + c.textDrop
             let x = textX + CGFloat(line.firstColumn) * c.layout.advance
@@ -345,24 +368,20 @@ struct SourceEditorPainter {
                     at = end
                 }
             } else if !line.runs.isEmpty {
-                drawRuns(&ctx, line.runs, at: x, y: y, font: f)   // +CellGlyphs.swift
+                drawRuns(&ctx, foldedRuns(n, line.runs), at: x, y: y, font: f)   // +CellGlyphs.swift
             }
         }
+        drawFoldTokens(&ctx, lines: shown, textX: textX)   // P-057 (+Folding)
+        drawIssueUnderlines(&ctx, lines: shown, textX: textX)   // P-072 (+Folding)
 
         // Issue labels at the lines' right ends.
-        for n in lines {
+        for n in shown {
             guard let i = issues[n + 1] else { continue }
-            let message = Text(verbatim: i.message).font(.system(size: 11)).foregroundStyle(palette.foreground.color)
-            let r = ctx.resolve(message)
-            let m = r.measure(in: CGSize(width: size.width * 0.6, height: lh))
-            let w = min(m.width, size.width * 0.6)
-            let box = CGRect(x: size.width - w - 14, y: top(n) + 0.5, width: w + 10, height: lh - 1)
-            ctx.fill(Path(roundedRect: box, cornerRadius: 3), with: .color(palette.background.color))
-            ctx.fill(Path(roundedRect: box, cornerRadius: 3), with: .color((i.isError ? Color.red : Color.yellow).opacity(0.28)))
-            ctx.draw(r, in: CGRect(x: box.minX + 5, y: box.minY, width: w, height: box.height))
+            drawIssueBand(&ctx, i, line: n, top: top(n), width: size.width, textX: textX)   // P-072 (+Folding)
         }
 
         DebugGutter.drawAnnotation(&ctx, debug, lines: lines, top: top, lineHeight: lh, width: size.width)
+        drawTokensAndCarets(&ctx, lines: lines, textX: textX)   // placeholders, insertion points (P-077, P-061)
 
         // The caret.
         if b.selection.isEmpty || b.hasMarkedText, caretOn, c.isFocused {
@@ -395,8 +414,10 @@ struct SourceEditorPainter {
                 layer.fill(band, with: .color(bandColor))
             }
         }
+        drawGutterTints(&ctx, lines: shown)   // P-072, P-055 in the gutter (+Folding)
         let numberFont = Font.system(size: CGFloat(EditorMetrics.lineNumberFontSize(sourceSize: Double(c.fontSize)))).monospacedDigit()
-        for n in lines {
+        drawRibbon(&ctx, lines: shown)   // P-060 (+Folding)
+        for n in shown {
             let isCurrent = n == currentLine
             let hasBreakpoint = DebugGutter.drawBreakpoint(&ctx, debug, line: n + 1, top: top(n), lineHeight: lh, numberRight: c.numberRight)
             DebugGutter.drawPCMark(&ctx, debug, line: n + 1, top: top(n), lineHeight: lh)
@@ -409,16 +430,13 @@ struct SourceEditorPainter {
                 let base = t.firstBaseline(in: CGSize(width: 200, height: 100))
                 ctx.draw(t, at: CGPoint(x: c.numberRight, y: top(n) + EditorCell.numberBaseline(lineHeight: lh) - base), anchor: .topTrailing)
             }
-            if let i = issues[n + 1] {
-                let dot = CGRect(x: c.gutterWidth - 14, y: top(n) + lh / 2 - 3.5, width: 7, height: 7)
-                ctx.fill(Path(ellipseIn: dot), with: .color(i.isError ? Color.red : Color.yellow))
-            }
+            // No issue dot in the gutter (L-144): the line's tint shows it.
         }
         drawChangeBars(&ctx, lines: lines)
         drawCoverage(&ctx, lines: lines)   // +Guides.swift (P-065)
         drawStickyLines(&ctx, size: size)   // #58 (+Sticky.swift)
 
-        drawCompletion(&ctx, size: size)
+        drawCompletionList(&ctx, size: size)   // CompletionListOverlay.swift (P-081)
     }
 
     var bandColor: Color { (isFocusedPane ? palette.currentLine : palette.unfocusedCurrentLine).color }
@@ -468,20 +486,26 @@ struct SourceEditorPainter {
         guard let first = lines.first, let last = lines.last, !changes.isEmpty else { return }
         let c = controller
         let lh = c.lineHeight
-        let x = c.gutterWidth - 5
+        // P-072: at x 3–7 of the editor, an outline over a fill.
+        let x = CGFloat(EditorAnnotationLook.changeBarX), w = CGFloat(EditorAnnotationLook.changeBarWidth)
+        let radius = CGFloat(EditorAnnotationLook.changeBarCorner)
         func top(_ n: Int) -> CGFloat { c.lineTop(n) - c.top }
+        func bar(_ rect: CGRect, staged: Bool) {
+            let look = EditorAnnotationLook.changeBar(staged: staged, dark: colors.dark)
+            ctx.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(hex(look.fill)))
+            ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: radius - 0.5), with: .color(hex(look.outline)), lineWidth: 1)
+        }
         for r in changes {
-            let tint = r.staged ? colors.secondaryLabel : colors.accent
             let a = r.firstLine - 1
             if r.kind == .deleted {
                 guard a >= first, a <= last + 1 else { continue }
-                ctx.fill(Path(roundedRect: CGRect(x: x - 1, y: top(a) - 2, width: 5, height: 4), cornerRadius: 1.5), with: .color(tint))
+                bar(CGRect(x: x - 1, y: top(a) - 2, width: w + 2, height: 4), staged: r.staged)
                 continue
             }
             let z = a + max(r.lineCount, 1) - 1
             guard z >= first, a <= last else { continue }
             let y0 = top(max(a, first)), y1 = top(min(z, last)) + lh
-            ctx.fill(Path(roundedRect: CGRect(x: x, y: y0, width: 3, height: y1 - y0), cornerRadius: 1.5), with: .color(tint))
+            bar(CGRect(x: x, y: y0, width: w, height: y1 - y0), staged: r.staged)
         }
     }
 
@@ -519,7 +543,7 @@ struct SourceEditorPainter {
     func text(_ runs: [EditorRun]) -> Text {
         runs.reduce(Text(verbatim: "")) { t, r in
             let piece = Text(verbatim: r.text).foregroundStyle(palette.color(r.role).color)
-            return t + (r.role == .keyword ? piece.bold() : piece)
+            return t + (r.role == .keyword || r.bold ? piece.bold() : piece)
         }
     }
 

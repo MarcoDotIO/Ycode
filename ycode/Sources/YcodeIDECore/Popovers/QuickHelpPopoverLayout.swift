@@ -8,13 +8,14 @@ import Foundation
 
 /// The popover's metrics (§4.2), points; y down from the body's top.
 public enum QuickHelpPopoverMetrics {
-    /// Every Quick Help popover's body (§4 item 4, §4.2): 417 wide, the
-    /// height from the content.
-    public static let width = 417.0
-    /// The content's inset from the body's left and right edges.
-    public static let sideInset = 16.0
-    public static let topInset = 14.0
-    public static let bottomInset = 14.0
+    /// Every Quick Help popover's body: 446 wide, its content 420 with
+    /// 13-pt insets (`editor-depth-observed.md` §11, which supersedes round
+    /// 12's 417); the height from the content, at most 501.
+    public static let width = 446.0
+    /// The content's inset from the body's edges (§11: 13 pt).
+    public static let sideInset = 13.0
+    public static let topInset = 13.0
+    public static let bottomInset = 13.0
     public static let titleFontSize = 15.0
     /// From the title to the declaration box.
     public static let titleToDeclaration = 8.0
@@ -33,6 +34,22 @@ public enum QuickHelpPopoverMetrics {
     /// A module's "Overview" heading: bold, smaller than the title.
     public static let overviewFontSize = 13.0
     public static let linkFontSize = 11.0
+    /// The tallest body before its content scrolls under an overlay
+    /// scroller: 501 pt, a 475-pt content area with 13-pt insets
+    /// (`editor-depth-observed.md` §11).
+    public static let maxBodyHeight = 501.0
+
+    /// A callout box's colours (§11): Important yellow (border and tint),
+    /// Warning, Attention and Bug orange, Note and the rest a grey border.
+    public static func callout(_ title: String) -> (border: UInt32, tint: Double) {
+        switch title {
+        case "Important": (0xFFD60A, 0.12)
+        case "Warning", "Attention", "Bug": (0xFF9F0A, 0.12)
+        default: (0x8E8E93, 0)
+        }
+    }
+    /// Relationships ▸ Conforms To (P-082): the protocols' monospaced size.
+    public static let relationshipFontSize = 11.0
 
     public static func declarationHeight(lines: Int) -> Double {
         Double(max(1, lines)) * declarationLinePitch + 2 * declarationVerticalPadding

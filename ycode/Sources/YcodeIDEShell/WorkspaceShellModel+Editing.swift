@@ -79,8 +79,10 @@ extension WorkspaceShellModel {
 
     /// The document's edits reach the model (marks, recovery, the server).
     func followChanges(of d: EditorDocument) {
-        d.buffer.onTextChange = { [weak self, weak d] _, _ in
+        issueLineCounts[IssueMerge.canonicalPath(d.path)] = d.buffer.document.lineCount
+        d.buffer.onTextChange = { [weak self, weak d] range, _ in
             guard let self, let d else { return }
+            self.moveIssues(in: d, range: range)   // bug 5
             self.documentChanged(d)
         }
     }
@@ -294,7 +296,10 @@ extension WorkspaceShellModel {
     public func checkOpenFilesOnDisk() {
         for d in openDocuments.values {
             if d.checkDisk() == .modified, !d.isDirty {
-                if d.reloadFromDisk() { d.buffer.clearUndoHistory() }   // a reload ends the file's undo history
+                if d.reloadFromDisk() {
+                    d.buffer.clearUndoHistory()   // a reload ends the file's undo history
+                    dropIssuesForReload(d)   // bug 5
+                }
                 syncEdited(d)
             }
         }
@@ -305,7 +310,10 @@ extension WorkspaceShellModel {
     /// belongs to the file").
     public func reloadFromDisk() {
         guard let d = editor else { return }
-        if d.reloadFromDisk() { d.buffer.clearUndoHistory() }
+        if d.reloadFromDisk() {
+            d.buffer.clearUndoHistory()
+            dropIssuesForReload(d)   // bug 5
+        }
         syncEdited(d)
     }
 
@@ -357,21 +365,23 @@ extension WorkspaceShellModel {
         findBar.focusCount += 1
     }
 
-    private func apply(_ change: TextChange?) {
+    /// `name` names the step in Edit ▸ Undo, as on macOS.
+    private func apply(_ change: TextChange?, _ name: String) {
         guard let change, let b = editor?.buffer else { return }
-        b.replace(change.range, with: change.replacement, selection: EditorSelection(change.selection))
+        b.replace(change.range, with: change.replacement, selection: EditorSelection(change.selection), actionName: name)
     }
 
     private func shift(right: Bool) {
         guard let b = editor?.buffer else { return }
         let o = b.typingOptions.indent
         let unit = o.usesTabs ? "\t" : String(repeating: " ", count: o.indentWidth)
-        apply(TextCommands.shift(in: b.text, selection: b.selection.nsRange, right: right, unit: unit, indentWidth: o.indentWidth))
+        apply(TextCommands.shift(in: b.text, selection: b.selection.nsRange, right: right, unit: unit, indentWidth: o.indentWidth),
+              right ? "Shift Right" : "Shift Left")
     }
 
     private func moveLines(up: Bool) {
         guard let b = editor?.buffer else { return }
-        apply(TextCommands.moveLines(in: b.text, selection: b.selection.nsRange, up: up))
+        apply(TextCommands.moveLines(in: b.text, selection: b.selection.nsRange, up: up), up ? "Move Line Up" : "Move Line Down")
     }
 
     /// Gives the keyboard back to the editor (a bar or sheet went away).
@@ -417,12 +427,8 @@ public final class EditorFindBar {
 
     public init() {}
 
-    /// "3 of 12", "No matches", or nothing with no query.
-    public var countText: String {
-        guard !query.isEmpty else { return "" }
-        guard let current, !matches.isEmpty else { return "No matches" }
-        return "\(current + 1) of \(matches.count)"
-    }
+    /// "12 matches", "No matches", or nothing with no query (P-079).
+    public var countText: String { FindBarCount.text(query: query, matches: matches.count) }
 
     func documentChanged(to d: EditorDocument?) {
         editor = d

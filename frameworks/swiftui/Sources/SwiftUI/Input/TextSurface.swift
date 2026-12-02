@@ -61,6 +61,14 @@ public protocol TextSurfaceClient: AnyObject {
     func surfaceFocusChanged(_ focused: Bool)
     func surfaceCanPerform(_ command: TextSurfaceCommand) -> Bool
     func surfacePerform(_ command: TextSurfaceCommand)
+    /// The Edit menu item's title for `command` while the surface has focus
+    /// (nil: the standard title): "Undo Typing", "Redo Paste" (B6-OPENVIEWS
+    /// round 2, for B6-EDITING; the menu reads it each time it is built).
+    func surfaceMenuTitle(for command: TextSurfaceCommand) -> String?
+}
+
+extension TextSurfaceClient {
+    public func surfaceMenuTitle(for command: TextSurfaceCommand) -> String? { nil }
 }
 
 /// What a window gives a text surface.
@@ -132,12 +140,23 @@ final class TextSurfaceAdapter: TextInputClient {
     func setMarkedText(_ text: String, cursor: Int) { client?.surfaceSetMarkedText(text, cursor: cursor) }
     func handleKey(_ event: KeyEvent) -> Bool { client?.surfaceHandleKey(event) ?? false }
     var caretRect: CGRect { client?.surfaceCaretRect ?? .zero }
-    func focusChanged(_ focused: Bool) { client?.surfaceFocusChanged(focused) }
+    func focusChanged(_ focused: Bool) {
+        // B6-OPENVIEWS round 2: the focused surface is what the font and
+        // colour panels change, when it takes those changes.
+        if focused, let c = client {
+            if let t = c as? any FontPanelTarget { EditingPanels.fontTarget = t }
+            if let t = c as? any ColorPanelTarget { EditingPanels.colorTarget = t }
+        }
+        client?.surfaceFocusChanged(focused)
+    }
     func canPerform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) -> Bool {
         client?.surfaceCanPerform(TextSurfaceCommand(command)) ?? false
     }
     func perform(_ command: StandardEditCommand, clipboard: (any PlatformClipboard)?) {
         client?.surfacePerform(TextSurfaceCommand(command))
+    }
+    func menuTitle(for command: StandardEditCommand) -> String? {
+        client?.surfaceMenuTitle(for: TextSurfaceCommand(command))
     }
 }
 

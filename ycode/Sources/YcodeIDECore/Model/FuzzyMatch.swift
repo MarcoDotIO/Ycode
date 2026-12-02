@@ -44,6 +44,24 @@ public enum FuzzyMatch {
         /// groups (Open Quickly's second line, "GlassScroll › GlassScroll";
         /// council round 9, row 215).
         public var groupPath: [String] = []
+        /// From the SDK, not the project (P-087, `OpenQuicklySDK`): the
+        /// breadcrumb is its module.
+        public var isSDK = false
+    }
+
+    /// The candidates whose title holds `query`'s characters in order
+    /// (ASCII case folded): a fast pass before scoring a large set.
+    public static func prefiltered(_ query: String, _ candidates: [Candidate]) -> [Candidate] {
+        let q = Array(query.lowercased().utf8.filter { $0 != 32 })
+        guard !q.isEmpty else { return candidates }
+        return candidates.filter { c in
+            var i = 0
+            for b in c.title.utf8 {
+                let l = b >= 65 && b <= 90 ? b + 32 : b
+                if l == q[i] { i += 1; if i == q.count { return true } }
+            }
+            return false
+        }
     }
 
     /// The names a file's row shows above it: the containers' (without
@@ -86,6 +104,7 @@ public enum FuzzyMatch {
         }
         scored.sort { a, b in
             if a.score != b.score { return a.score > b.score }
+            if a.candidate.isSDK != b.candidate.isSDK { return !a.candidate.isSDK }   // the project first (P-087)
             return a.candidate.kind == .file && b.candidate.kind != .file
         }
         return scored.prefix(limit).map { $0.candidate }

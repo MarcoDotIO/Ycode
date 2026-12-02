@@ -178,6 +178,9 @@ import Testing
         #expect(n817.navigator == nil && n817.inspector == insp && n817.editor >= 300, "\(n817)")
         let n503 = NarrowWindowLayout.panes(width: 503, navigator: nav, inspector: insp)
         #expect(n503.navigator == nil && abs((n503.inspector ?? 0) - 201.5) <= 1 && n503.editor >= 300, "\(n503)")
+        // Fix round 2: below that the inspector collapses too.
+        let n480 = NarrowWindowLayout.panes(width: 480, navigator: nav, inspector: insp)
+        #expect(n480.navigator == nil && n480.inspector == nil && n480.editor == 480, "\(n480)")
         for w in stride(from: 400.0, through: 1400, by: 7) {
             let p = NarrowWindowLayout.panes(width: w, navigator: nav, inspector: insp)
             #expect(p.editor >= 300 - 1e-9, "\(w)")

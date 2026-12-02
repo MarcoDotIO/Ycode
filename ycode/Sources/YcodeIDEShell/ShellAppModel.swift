@@ -217,7 +217,7 @@ public final class ShellAppModel {
         switch c {
         case .open, .welcome, .newProject, .about, .help, .releaseNotes, .reportBug, .swiftBook, .clone, .downloads, .organizer: true
         case .closeWorkspace: workspace != nil
-        default: workspace?.isEnabled(c) ?? false
+        default: menuCoverageOverride(c.action.selector, tag: c.action.tag) ?? workspace?.isEnabled(c) ?? false   // ShellMenuCoverage.swift (P-213)
         }
     }
 

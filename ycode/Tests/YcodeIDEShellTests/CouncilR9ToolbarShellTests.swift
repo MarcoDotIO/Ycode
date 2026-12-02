@@ -84,7 +84,8 @@ import YcodeEditorKit
         m.perform(.openQuickly)
         await m.openQuickly.indexIdle()
         let symbols = m.openQuickly.candidates.filter { $0.kind == .symbol }
-        let s = try #require(symbols.first)
+        // A symbol named as its file shares the file's row (P-087, "1 Alternate"): take another.
+        let s = try #require(symbols.first { $0.title != (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension })
         m.openQuickly.query = s.title
         let index = try #require(m.openQuickly.results.firstIndex { $0.kind == .symbol && $0.title == s.title && $0.path == s.path })
         m.openQuickly.select(index)

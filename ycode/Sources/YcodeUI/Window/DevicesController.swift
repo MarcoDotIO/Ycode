@@ -79,6 +79,8 @@ public final class DevicesController: NSSplitViewController, NSTableViewDataSour
     public internal(set) var simctlTask: Task<Void, Never>?
     /// A `simctl list` is being read for the states (the 2-second poll).
     var simctlPolling = false
+    /// The live picture of a booted Mac simulator (DevicesController+LivePicture.swift).
+    public let livePicture = HubLivePicture()
 
     // MARK: Rows
 
@@ -683,6 +685,7 @@ public final class DevicesController: NSSplitViewController, NSTableViewDataSour
         revealSelection()
         statePoll?.invalidate()
         statePoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.pollRemoteRows() } }
+        livePictureHubHidden(false)
     }
 
     /// The sidebar 240 wide and the inspector 280 (§2.1) the first time
@@ -702,6 +705,7 @@ public final class DevicesController: NSSplitViewController, NSTableViewDataSour
         super.viewWillDisappear()
         statePoll?.invalidate()
         statePoll = nil
+        livePictureHubHidden(true)
     }
 
     /// The remote rows' state follows runs and started devices.
@@ -900,6 +904,7 @@ public final class DevicesController: NSSplitViewController, NSTableViewDataSour
     /// The canvas for the selection (§4.1).
     func refreshCanvas() {
         guard isViewLoaded else { return }
+        defer { updateLivePicture() }
         if multipleSelection.count > 1 { canvas.pairedTitle = nil; canvas.showMessage("Multiple Devices Selected"); return }
         guard let r = selected else { canvas.showMessage(emptyCanvasMessage); return }
         updatePairedCapsule(for: r)

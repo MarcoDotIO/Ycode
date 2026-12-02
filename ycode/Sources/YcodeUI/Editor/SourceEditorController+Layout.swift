@@ -106,6 +106,10 @@ extension SourceEditorController {
         minimap.visibleHeight = visibleHeight
         minimap.scrollFraction = min(1, max(0, top / scrollable))
         minimap.advance = Theme.advance
+        if let v = displayState.minimapLandmarks {
+            v.isHidden = minimap.isHidden
+            v.needsDisplay = true
+        }
     }
 
     /// A click in the minimap: that document point to the middle of the
@@ -122,7 +126,11 @@ extension SourceEditorController {
 
     /// The minimap's bars from the text and its colours.
     func updateMinimapRows() {
-        guard minimapWidthValue > 0, let storage = textView.textStorage else { minimap.rows = []; return }
+        guard minimapWidthValue > 0, let storage = textView.textStorage else {
+            minimap.rows = []
+            displayState.minimapLandmarks?.isHidden = true
+            return
+        }
         let advance = max(1, Theme.advance)
         let width = textView.textContainer.map { $0.widthTracksTextView ? textView.bounds.width : $0.size.width } ?? textView.bounds.width
         // Without wrapping the container is unbounded: no column limit.
@@ -133,6 +141,7 @@ extension SourceEditorController {
         let tokens = doc.map { MinimapView.tokenInteriors($0.tokens(in: 0..<storage.length)) } ?? IndexSet()
         minimap.rows = MinimapView.rows(of: storage, columns: columns, tabWidth: Preferences.shared.tabWidth, wraps: Preferences.shared.wrapLines,
                                         tokens: tokens)
+        updateMinimapLandmarks(columns: columns)   // P-056 (MinimapLandmarkView.swift)
         updateMinimapViewport()
     }
 }

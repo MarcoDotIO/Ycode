@@ -45,6 +45,8 @@ public final class ShellLanguageFeatures {
     public internal(set) var renamePreview: RenamePreview?
     /// The rename sheet asked the server and is waiting.
     public internal(set) var isRenaming = false
+    /// Refactor ▸ Rename…'s mode over the editor (P-085, +RenameMode.swift).
+    public var renameMode: RenameMode?
     /// The occurrences of the symbol being renamed in the open file.
     public internal(set) var highlights: [NSRange] = []
     /// The instances of the symbol at the insertion point (+SymbolInstances.swift).
@@ -111,7 +113,7 @@ extension WorkspaceShellModel {
         case .jumpToDefinition: Task { await jumpToDefinition() }
         case .jumpToOriginalSource: Task { await jumpToOriginalSource() }
         case .showQuickHelp: Task { await showQuickHelp() }
-        case .renameSymbol: Task { await beginRename() }
+        case .renameSymbol: Task { await beginRenameMode() }   // +RenameMode.swift (P-085)
         case .findSelectedSymbol: Task { await findSelectedSymbolInWorkspace() }
         case .showCallHierarchy: Task { await findCallHierarchy() }
         case .showFileInspector: toggleInspector(bySelector: .file)   // +PaneMotion.swift (P-192)
@@ -221,6 +223,7 @@ extension WorkspaceShellModel {
         guard let name = ModuleQuickHelp.moduleName(in: d.buffer.text, at: off) else { return nil }
         let doc = ModuleQuickHelp.document(module: name, roots: [ModuleQuickHelp.searchRoot(container: session.model.url)])
         showQuickHelpPopover(doc, at: d.buffer.identifierStart(before: off), text: name)
+        languageFeatures.inspectorHelp = doc   // the inspector too (beta 5 leftover)
         return doc
     }
 
@@ -310,7 +313,13 @@ extension WorkspaceShellModel {
         f.inspectorTask?.cancel()
         f.inspectorTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
-            guard !Task.isCancelled, let self, let t = self.languageTarget() else { return }
+            guard !Task.isCancelled, let self else { return }
+            // A module name in an import: its Quick Help (beta 5 leftover).
+            if let d = self.editor, let name = ModuleQuickHelp.moduleName(in: d.buffer.text, at: d.buffer.selection.range.lowerBound) {
+                f.inspectorHelp = ModuleQuickHelp.document(module: name, roots: [ModuleQuickHelp.searchRoot(container: self.session.model.url)])
+                return
+            }
+            guard let t = self.languageTarget() else { return }
             let session = self.session
             let hover = await withLanguageTimeout(nil, { await session.hover(t.url, at: t.position) })
             guard !Task.isCancelled else { return }

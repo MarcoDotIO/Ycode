@@ -120,8 +120,18 @@ extension EditorBuffer {
     // MARK: Moving
 
     /// Moves the caret. Without `extending`, a selection collapses to its
-    /// edge on `.character`.
+    /// edge on `.character`. With several insertion points every one moves
+    /// (`editor-depth-observed.md` §8); ones that meet merge.
     public func move(_ unit: EditorMovement, forward: Bool, extending: Bool = false) {
+        if hasMultipleSelections {
+            return moveEach { s in
+                if !extending, !s.isEmpty, unit == .character {
+                    return EditorSelection(caret: forward ? s.range.upperBound : s.range.lowerBound)
+                }
+                let to = self.target(of: unit, from: s.head, forward: forward)
+                return extending ? EditorSelection(anchor: s.anchor, head: to) : EditorSelection(caret: to)
+            }
+        }
         if !extending, !selection.isEmpty, unit == .character {
             setCaret(forward ? selection.range.upperBound : selection.range.lowerBound)
             return
@@ -132,6 +142,39 @@ extension EditorBuffer {
 
     /// Moves the caret `lines` lines down (negative: up), keeping its x.
     public func moveVertically(lines: Int, extending: Bool = false, layout: EditorLineLayout) {
+        if hasMultipleSelections {
+            // Each point keeps its x, as one caret keeps its goal column
+            // (fix round 3): a shorter line on the way does not pull it in.
+            let all = allSelections
+            let kept = multipleGoals.flatMap { $0.selections == all ? $0.xs : nil }
+            var xs: [CGFloat] = []
+            for (i, s) in all.enumerated() {
+                let from = !extending && !s.isEmpty ? (lines > 0 ? s.range.upperBound : s.range.lowerBound) : s.head
+                xs.append(kept?[i] ?? layout.x(ofOffset: from, in: self))
+            }
+            var i = 0
+            var clamped: [Int] = []   // points that ran into the document's start or end
+            moveEach { s in
+                defer { i += 1 }
+                let from = !extending && !s.isEmpty ? (lines > 0 ? s.range.upperBound : s.range.lowerBound) : s.head
+                let line = self.document.line(containing: from)
+                let target = line + lines
+                if target < 0 || target >= self.lineCount { clamped.append(i) }
+                let to = target < 0 ? 0 : target >= self.lineCount ? self.length : layout.offset(atX: xs[i], line: target, in: self)
+                return extending ? EditorSelection(anchor: s.anchor, head: to) : EditorSelection(caret: to)
+            }
+            // Kept while no point merged (merging leaves one x per point unknown).
+            // A point stopped at the document's start or end takes its new place
+            // as its x, so it does not land on its neighbour on the way back.
+            let now = allSelections
+            if now.count == all.count {
+                for c in clamped { xs[c] = layout.x(ofOffset: now[c].head, in: self) }
+                multipleGoals = (now, xs)
+            } else {
+                multipleGoals = nil
+            }
+            return
+        }
         let keptGoal = goalX
         let from = !extending && !selection.isEmpty ? (lines > 0 ? selection.range.upperBound : selection.range.lowerBound) : selection.head
         let line = document.line(containing: from)
@@ -147,6 +190,14 @@ extension EditorBuffer {
         }
         if extending { extendSelection(to: to) } else { setCaret(to) }
         goalX = x
+    }
+
+    /// Moves every selection by `f`, the primary one staying primary.
+    private func moveEach(_ f: (EditorSelection) -> EditorSelection) {
+        let all = allSelections
+        let primaryIndex = all.firstIndex(of: selection) ?? all.count - 1
+        let moved = all.map(f)
+        setSelections(moved, primary: moved[primaryIndex])
     }
 
     /// Where the identifier (letters, digits, `_`) that ends at `offset` starts.

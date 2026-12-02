@@ -7,7 +7,9 @@ import Testing
 @Suite struct B5FixLayoutTests {
     /// §4.1: the larger of the content floor and the toolbar's floor.
     @Test func minimumWidth() {
-        #expect(NarrowWindowLayout.minimumWindowWidth(inspectorShown: true) == 503)
+        // Fix round 2: the toolbar's floor with the inspector shown too (it collapses at ≈ 503).
+        #expect(NarrowWindowLayout.minimumWindowWidth(inspectorShown: true) == 410)
+        #expect(abs(NarrowWindowLayout.inspectorCollapseWidth - 502.5) < 1e-9)
         #expect(NarrowWindowLayout.minimumWindowWidth(inspectorShown: false) == 410)
         #expect(abs(NarrowWindowLayout.contentFloor(inspectorShown: true) - 502.5) < 1e-9)
         #expect(NarrowWindowLayout.contentFloor(inspectorShown: false) == 300)

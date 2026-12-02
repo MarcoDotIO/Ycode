@@ -182,6 +182,11 @@ final class EditorTopBounce: NSObject {
     var onFrame: ((CGFloat) -> Void)?
     /// The momentum points applied so far in this gesture (tests).
     private(set) var appliedMomentum: CGFloat = 0
+    /// Momentum-phase events seen (tests).
+    private(set) var momentumEvents = 0
+    /// The coast drawn every refresh (P-078, fix round 2;
+    /// `EditorMomentumInterpolator.isEnabled` is its switch).
+    let interpolator = EditorMomentumInterpolator()
 
     var isRunning: Bool { velocity != nil }
 
@@ -216,8 +221,10 @@ final class EditorTopBounce: NSObject {
     func handle(_ event: NSEvent, in scrollView: NSScrollView) -> Bool {
         guard isEnabled else { return false }
         let momentum = event.momentumPhase
+        if !momentum.isEmpty { momentumEvents += 1 }
         // A new touch ends the bounce where it is; the system takes over.
         if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+            interpolator.flush()
             if isRunning { finish(at: nil) }
             swallowingMomentum = false
             heldEnd = nil
@@ -245,6 +252,7 @@ final class EditorTopBounce: NSObject {
             momentumShare = EditorMomentum(profile: activeProfile)
         }
         tracker.add(delta, at: event.timestamp)
+        if momentum.contains(.ended) || momentum.contains(.cancelled) { interpolator.momentumEnded() }
         guard momentum.contains(.began) || momentum.contains(.changed) else { return false }
         guard delta != 0 else { return true }
         // The momentum's share (row 205): a decaying gain on each delta,
@@ -253,9 +261,15 @@ final class EditorTopBounce: NSObject {
         guard let applied = momentumShare.applied(delta, at: event.timestamp, speed: delivered) else { return true }
         let clip = scrollView.contentView
         let top = Self.top(of: scrollView), bottom = Self.bottom(of: scrollView)
-        let y = clip.bounds.minY - CGFloat(applied)
+        // With the coast interpolated, the next delta adds to where the text
+        // is going, not to where it has been drawn so far.
+        let interpolating = EditorMomentumInterpolator.applies(to: scrollView)
+        let base = interpolating ? interpolator.base(in: scrollView) : clip.bounds.minY
+        let y = base - CGFloat(applied)
         let crossing: Edge? = applied > 0 && y < top ? .top : applied < 0 && y > bottom ? .bottom : nil
         if let crossing {
+            // The bounce starts from where the events had taken the text.
+            interpolator.flush()
             let measured = momentumShare.appliedSpeed(delivered, at: event.timestamp)
             let towards = crossing == .top ? measured : -measured
             let v = towards > 0 ? towards : abs(applied) / 0.0167
@@ -265,7 +279,14 @@ final class EditorTopBounce: NSObject {
             return true
         }
         // Every momentum delta at its share (I.1, row 205), inside the document.
-        let kept = min(max(y, min(top, clip.bounds.minY)), max(bottom, clip.bounds.minY))
+        let kept = min(max(y, min(top, base)), max(bottom, base))
+        if interpolating {
+            if kept != base {
+                appliedMomentum += abs(kept - base)
+                interpolator.move(to: kept, at: event.timestamp, in: scrollView)
+            }
+            return true
+        }
         if kept != clip.bounds.minY {
             appliedMomentum += abs(kept - clip.bounds.minY)
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: kept))
@@ -290,8 +311,14 @@ final class EditorTopBounce: NSObject {
         velocity = TopBounce.effectiveVelocity(v, visibleHeight: visible, edge: edge, profile: activeProfile)
         startOverscroll = Double(overscroll)
         lastPeak = overscroll
+        springFrames = []
         swallowingMomentum = true
         start = nil
+        // The bars keep their blurred image through the spring, as through
+        // the coast (fix round 3: a fast flick's coast is mostly this spring,
+        // and re-rendering the text under the bars each frame held it to
+        // about every 20 ms in the running app).
+        if !holdsBars { holdsBars = true; EditorBlurMotion.begin() }
         set(overscroll: overscroll)
         link?.invalidate()
         timer?.invalidate()
@@ -324,11 +351,18 @@ final class EditorTopBounce: NSObject {
             return
         }
         lastPeak = max(lastPeak, x)
+        springFrames.append(now)
         set(overscroll: x)
     }
 
     /// Ends the bounce: at `overscroll` (0: back at the edge), or where it is (nil).
+    /// The bars' blur is held (`EditorBlurMotion`) while the spring runs.
+    private var holdsBars = false
+    /// Each spring frame's time (tests).
+    private(set) var springFrames: [CFTimeInterval] = []
+
     private func finish(at overscroll: CGFloat?) {
+        if holdsBars { holdsBars = false; EditorBlurMotion.end() }
         link?.invalidate()
         link = nil
         timer?.invalidate()

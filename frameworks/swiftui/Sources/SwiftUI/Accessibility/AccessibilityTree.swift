@@ -43,6 +43,8 @@ package struct AccessibilityElement: CustomStringConvertible {
     package var value: String?
     package var hint: String?
     package var identifier: String?
+    /// `accessibilityRoleDescription(_:)`.
+    package var roleDescription: String?
     package var traits: AccessibilityTraits
     package var frame: CGRect
     package var isEnabled = true
@@ -70,6 +72,7 @@ package struct AccessibilityElement: CustomStringConvertible {
         if let value { parts.append("value=\(value)") }
         if let hint { parts.append("hint=\(hint)") }
         if let identifier { parts.append("id=\(identifier)") }
+        if let roleDescription { parts.append("roleDescription=\(roleDescription)") }
         parts.append("traits=\(AccessibilityTree.traitNames(traits).joined(separator: "+"))")
         if isDefaultButton { parts.append("default") }
         if isCancelButton { parts.append("cancel") }
@@ -220,6 +223,7 @@ package enum AccessibilityTree {
                                          hint: attrs.hint, identifier: attrs.identifier, traits: [],
                                          frame: frame(node) ?? .zero)
             e.isEnabled = attrs.isEnabled ?? node.environment.isEnabled
+            e.roleDescription = attrs.roleDescription
             e.headingLevel = attrs.headingLevel
             e.sortPriority = attrs.sortPriority ?? 0
             e.actions = attrs.actions

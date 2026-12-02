@@ -66,6 +66,9 @@ struct YcodeIDEApp: App {
         }
         .defaultSize(width: ShellMetrics.windowSize.width, height: ShellMetrics.windowSize.height)
         .windowStyle(.hiddenTitleBar)
+        // The window's minimum follows its content's (P-024, `window-layout.md`
+        // §4.1: 503 with the inspector shown, 410 without; WorkspaceView).
+        .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(ShellApp.model.workspace == nil ? .suppressed : .presented)
         .commands { ShellMenus(app: ShellApp.model) }
         // Welcome in a window of its own, 480 × 632, as the AppKit IDE's
@@ -76,7 +79,18 @@ struct YcodeIDEApp: App {
         .windowStyle(.plain)
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(ShellApp.model.workspace == nil ? .presented : .suppressed)
-        Settings { ShellSettingsView().shellAppearance() }
+        Settings { ShellSettingsView().shellAppearance().modifier(SettingsSizeMemory()) }   // SettingsSizeMemory.swift (beta 6)
+            // As macOS's Settings window: no title bar (P-034); it opens at
+            // the size it last had (never below its content's ideal size).
+            .windowStyle(.hiddenTitleBar)
+            .defaultSize(width: SettingsSizeMemory.openingSize?.width ?? SettingsLayout.windowSize.width,
+                         height: SettingsSizeMemory.openingSize?.height ?? SettingsLayout.windowSize.height)
+        #if os(Linux)
+        // Edit ▸ Format ▸ Show Fonts / Show Colors (owner decision 17): the
+        // toolkit's panels, opened from ShellMenus.
+        FontPanelWindow()
+        ColorPanelWindow()
+        #endif
         // Window ▸ Organizer (OrganizerWindow.swift).
         Window("Organizer", id: ShellAppModel.organizerWindowID) {
             OrganizerWindowView(model: ShellApp.model.organizer).shellAppearance()

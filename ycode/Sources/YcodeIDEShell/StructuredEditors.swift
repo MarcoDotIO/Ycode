@@ -132,7 +132,8 @@ extension WorkspaceShellModel {
         case (.assetCatalog(let m), "addNewAsset:"): return m.add(tag: tag)
         case (.assetCatalog(let m), "deleteSelectedAssets:"): return m.removeSelected()
         case (.interfaceBuilder(let m), _): return m.perform(action, tag: tag)
-        default: return performFindMenuAction(action, tag: tag)   // +FindMenu.swift (P-003)
+        // +EditingCommands.swift (P-061, P-077), then +FindMenu.swift (P-003).
+        default: return performEditingCommand(action) || performFindMenuAction(action, tag: tag)
         }
         return true
     }
@@ -150,7 +151,7 @@ extension WorkspaceShellModel {
                                                                && tag != AssetCatalog.AddMenuTags.stickerFrame, false)
         case (.assetCatalog(let m), "deleteSelectedAssets:"): return (m.selectedRow != nil, false)
         case (.interfaceBuilder(let m), _): return m.actionState(action, tag: tag)
-        default: return findMenuActionState(action, tag: tag)   // +FindMenu.swift (P-003)
+        default: return editingCommandState(action) ?? findMenuActionState(action, tag: tag)   // +EditingCommands.swift, +FindMenu.swift
         }
     }
 

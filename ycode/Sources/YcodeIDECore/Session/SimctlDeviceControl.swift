@@ -55,15 +55,25 @@ public struct SimctlDeviceControl: Sendable {
     public var isInstalled: @Sendable (String) -> Bool
     /// Whether the picture at a path is entirely black (a screen that is off).
     public var isBlackImage: @Sendable (String) -> Bool
+    /// The live picture's simctl (device-hub.md §I.19,
+    /// SimctlDeviceControl+LivePoller.swift); nil: no live picture. Nil by
+    /// default, so a control made with fake runners never reaches the real
+    /// simctl; `thisMac()` sets it.
+    public var liveRunner: SimctlLiveRunner?
 
     public init(simctl: Simctl = Simctl(), open: @escaping @Sendable ([String]) -> (Int32, String) = SimctlDeviceControl.openCommand,
                 isInstalled: @escaping @Sendable (String) -> Bool = SimctlDeviceControl.launchServicesFinds,
-                isBlackImage: @escaping @Sendable (String) -> Bool = SimctlDeviceControl.imageIsBlack) {
+                isBlackImage: @escaping @Sendable (String) -> Bool = SimctlDeviceControl.imageIsBlack,
+                liveRunner: SimctlLiveRunner? = nil) {
         self.simctl = simctl
         self.open = open
         self.isInstalled = isInstalled
         self.isBlackImage = isBlackImage
+        self.liveRunner = liveRunner
     }
+
+    /// The Mac's own simctl, `open` and Launch Services, with the live picture.
+    public static func thisMac() -> SimctlDeviceControl { SimctlDeviceControl(liveRunner: .thisMac) }
 
     /// The arguments of each command (tests compare them).
     public static func bootArguments(_ udid: String) -> [String] { ["boot", udid] }

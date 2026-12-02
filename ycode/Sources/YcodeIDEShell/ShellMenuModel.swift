@@ -144,6 +144,7 @@ public enum ShellMenuModel {
         }
         // The project navigator's commands (B5-NAVIGATOR, P-041, P-052).
         if let on = app.workspace?.validateProjectNavigatorAction(c.action) { return on }
+        if let s = app.menuCoverageState(c.action, tag: c.tag) { return s.enabled }   // ShellMenuCoverage.swift (P-213)
         if let s = app.workspace?.editorActionState(c.action, tag: c.tag) { return s.enabled }
         if let s = app.menuActionState(c.action, tag: c.tag) { return s.enabled }
         return false
@@ -154,6 +155,7 @@ public enum ShellMenuModel {
         // With no workspace "Preview" is unchecked (P-006, council round 11, as macOS).
         if app.workspace == nil, c.action == "toggleCanvas:" { return false }
         if let shell = command(for: c) { return app.isChecked(shell) }
+        if MenuCoverage.toggles.contains(c.action), let s = app.menuCoverageState(c.action, tag: c.tag) { return s.checked }
         if ["toggleRawKeysAndValues:", "setPlistValueType:"].contains(c.action),
            let s = app.workspace?.editorActionState(c.action, tag: c.tag) { return s.checked }
         guard ShellAppModel.toggleActions.contains(c.action) else { return nil }
@@ -163,7 +165,9 @@ public enum ShellMenuModel {
     /// Chooses the item.
     public static func perform(_ c: MenuCommand, app: ShellAppModel) {
         if app.workspace?.performProjectNavigatorAction(c.action) == true { return }
+        if app.performMenuCoverageOverride(c.action, tag: c.tag) { return }   // ShellMenuCoverage.swift (P-213)
         if let shell = command(for: c) { app.perform(shell); return }
+        if app.performMenuCoverage(c.action, tag: c.tag) { return }
         if app.workspace?.editorActionState(c.action, tag: c.tag) != nil {
             app.workspace?.performEditorAction(c.action, tag: c.tag)
             return

@@ -61,7 +61,7 @@ extension WorkspaceShellModel {
             }
             if !info.memberships.isEmpty {
                 sections.append(InspectorSection(title: "Target Membership",
-                                                 rows: [InspectorRow(key: "", value: .membership(info.memberships.map { ($0.name, $0.isMember) }))]))
+                                                 rows: [InspectorRow(key: "", value: .membership(info.memberships))]))
             }
         }
         // An image has no Text Settings (§C.6).
@@ -110,15 +110,15 @@ public struct InspectorRow: Equatable, Sendable {
         case tags(placeholder: String, enabled: Bool)
         /// A filled button across the value area (Localize…).
         case button(String)
-        /// Target Membership's bordered box: each target and whether the
-        /// file is in it.
-        case membership([Member])
+        /// Target Membership's bordered box: every target of the project
+        /// and whether the file is in it (the box lists the members; "+"
+        /// the others).
+        case membership([TargetMembership])
 
         public static func == (a: Value, b: Value) -> Bool { String(describing: a) == String(describing: b) }
     }
 
     public typealias Stepper = (title: String, value: Int)
-    public typealias Member = (name: String, isMember: Bool)
     public var key: String
     public var value: Value
     public var ruleAfter = false

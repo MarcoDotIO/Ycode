@@ -36,6 +36,10 @@ public struct QuickHelpDocument: Equatable, Sendable {
     public var isModule = false
     /// A module's Overview, as rendered blocks.
     public var overview: [QuickHelpBlock] = []
+    /// A type's protocols (and superclass), for Relationships ▸ Conforms To
+    /// (P-082, `popovers.md` §4 item 5): from the declaration and the
+    /// defining file's extensions (QuickHelpRelationships.swift).
+    public var conformances: [String] = []
 
     /// The inline runs of one of the document's plain texts (italic, bold,
     /// code voice), as the reference renders them ("O(n)" with an italic n).
@@ -66,6 +70,7 @@ public struct QuickHelpDocument: Equatable, Sendable {
         if throwsText != nil { s.append("Throws") }
         if !discussion.isEmpty { s.append("Discussion") }
         s += callouts.map(\.title)
+        if !conformances.isEmpty { s.append("Relationships") }
         if showsDocumentationLink { s.append("Open in Developer Documentation") }
         return s
     }
@@ -89,6 +94,7 @@ public struct QuickHelpDocument: Equatable, Sendable {
             lines.removeSubrange(open...close)
         }
         title = Self.symbolName(in: declaration)
+        conformances = QuickHelpRelationships.conformances(declaration: declaration, file: file)
         // Paragraphs, list items, headings and code blocks of the doc comment.
         enum Item {
             case paragraph(String)

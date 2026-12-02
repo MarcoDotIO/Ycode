@@ -7,13 +7,21 @@ import YcodeLanguage
 public struct EditorCompletion: Equatable, Sendable {
     public var label: String
     public var detail: String?
-    /// The text to insert, snippet stops removed.
+    /// The text to insert; a snippet's stops are `<#…#>` placeholders, as
+    /// the macOS editor inserts them (P-077, `source-editor.md` §Placeholders).
     public var text: String
     /// Where the caret goes in `text` (the first snippet stop, else its end).
     public var caretOffset: Int
+    /// The first placeholder in `text`, selected after the insertion
+    /// (UTF-16, in `text`); nil without one.
+    public var placeholder: NSRange?
     /// It came in a list the server marked incomplete (a longer prefix
     /// may bring other items).
     public var fromIncompleteList = false
+    /// The LSP item kind (the list's tile, P-081).
+    public var kind: Int?
+    /// The documentation (the detail pane's summary, P-081).
+    public var documentation: String?
 
     public init(label: String, detail: String? = nil, text: String, caretOffset: Int? = nil) {
         self.label = label
@@ -23,9 +31,32 @@ public struct EditorCompletion: Equatable, Sendable {
     }
 
     init(_ item: CompletionItem) {
-        let (text, stop) = item.isSnippet ? Self.plain(snippet: item.insertText) : (item.insertText, nil)
-        self.init(label: item.label, detail: item.detail, text: text, caretOffset: stop)
+        if item.isSnippet {
+            self.init(snippet: item.insertText, label: item.label, detail: item.detail)
+        } else {
+            self.init(label: item.label, detail: item.detail, text: item.insertText)
+        }
         fromIncompleteList = item.fromIncompleteList
+        kind = item.kind
+        documentation = item.documentation
+    }
+
+    /// An LSP snippet inserted with its stops as `<#…#>` placeholders; the
+    /// first one is selected after the insertion (`$0` alone: the caret
+    /// goes where it was).
+    public init(snippet: String, label: String, detail: String? = nil) {
+        let text = Placeholders.fromLSPSnippet(snippet)
+        let first = Placeholders.ranges(in: text).first
+        let (_, stop) = Self.plain(snippet: snippet)
+        self.init(label: label, detail: detail, text: text, caretOffset: first?.location ?? stop)
+        placeholder = first
+    }
+
+    /// The selection after inserting at `start`: the first placeholder, else
+    /// an insertion point at `caretOffset`.
+    public func selection(insertedAt start: Int) -> EditorSelection {
+        guard let p = placeholder else { return EditorSelection(caret: start + caretOffset) }
+        return EditorSelection(anchor: start + p.location, head: start + p.location + p.length)
     }
 
     /// After `typed` was inserted at the caret of `buffer` (P-080, the same
@@ -43,6 +74,8 @@ public struct EditorCompletion: Equatable, Sendable {
         guard [.swift, .objc, .c, .cpp].contains(language) else { return false }
         let lineStart = buffer.lineRangeIncludingEnding(at: caret - 1).lowerBound
         let line = buffer.string(lineStart..<caret)
+        // §6: `Type(` asks for the initializer's parameter lists.
+        if typed.hasPrefix("("), language == .swift, CompletionListLayout.isTypeCall(lineBeforeCaret: line) { return true }
         return CompletionTrigger.kind(typed: typed, lineBeforeCaret: line, memberAccess: language == .swift) != nil
     }
 
@@ -129,7 +162,13 @@ extension WorkspaceShellModel {
                 once.resume([])
             }
         }
-        return items.prefix(500).map(EditorCompletion.init)
+        // P-081: a list for nothing typed is in name order; after `Type(`
+        // (§6) the initializer's parameter lists only.
+        let lineStart = b.lineRangeIncludingEnding(at: max(0, b.caret - 1)).lowerBound
+        let typeCall = b.caret > 0 && CompletionListLayout.isTypeCall(lineBeforeCaret: b.string(lineStart..<b.caret))
+        let ordered = CompletionListLayout.ordered(typeCall ? CompletionListLayout.parameterLists(items) : items,
+                                                   wordIsEmpty: b.identifierStart(before: b.caret) == b.caret)
+        return ordered.prefix(500).map(EditorCompletion.init)
     }
 }
 

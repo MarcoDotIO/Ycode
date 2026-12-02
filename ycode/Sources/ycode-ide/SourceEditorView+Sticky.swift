@@ -35,13 +35,18 @@ extension SourceEditorPainter {
         guard Preferences.shared.showCodeStructureHeaders, c.top > SourceEditorController.topInset, c.visualRowCount > 0 else { return [] }
         let doc = c.buffer.document
         let lineHeight = c.lineHeight
-        return GlassMaterials.stickyLines(regions: StickyLineRegions.regions(c), firstVisibleLine: { below in
+        let regions = StickyLineRegions.regions(c)
+        let lines = GlassMaterials.stickyLines(regions: regions, firstVisibleLine: { below in
             let row = Int((c.top + CGFloat(below) - SourceEditorController.topInset) / lineHeight)
             return c.line(atRow: min(max(0, row), c.visualRowCount - 1)) + 1
         }, lineHeight: Double(lineHeight)) { l in
             guard l >= 1, l <= doc.lineCount else { return "" }
             return doc.lineText(l - 1)
         }
+        // A scope whose closing line has reached the header leaves it (fix
+        // round 3, as the macOS editor; `StickyHeaderRule`).
+        return StickyHeaderRule.trim(lines, regions: regions, top: Double(c.top), lineTop: { Double(c.lineTop($0 - 1)) },
+                                     height: { EditorMetrics.stickyHeaderHeight(rows: $0, lineHeight: Double(lineHeight)) })
     }
 
     /// Draws the sticky band at the canvas's top (after the text and the

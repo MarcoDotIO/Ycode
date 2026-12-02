@@ -97,7 +97,8 @@ struct OpenQuicklyPanel: View {
         ScrollView(.vertical) {
             VStack(spacing: 0) {
                 ForEach(Array(oq.results.enumerated()), id: \.offset) { pair in
-                    OpenQuicklyRow(candidate: pair.element, selected: pair.offset == oq.selectedIndex)
+                    OpenQuicklyRow(candidate: pair.element, selected: pair.offset == oq.selectedIndex,
+                                   alternates: oq.rows.indices.contains(pair.offset) ? oq.rows[pair.offset].alternatesText : nil)
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) {
                             oq.select(pair.offset)
@@ -120,6 +121,8 @@ struct OpenQuicklyRow: View {
     typealias L = OpenQuicklyLayout
     var candidate: FuzzyMatch.Candidate
     var selected: Bool
+    /// "1 Alternate" at the row's right (P-087).
+    var alternates: String?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -147,7 +150,18 @@ struct OpenQuicklyRow: View {
             .alignmentGuide(.top) { d in d[VerticalAlignment.firstTextBaseline] - CGFloat(L.nameBaseline) }
             .alignmentGuide(.leading) { _ in -CGFloat(L.nameX) }
             .shellTarget("open quickly name \(candidate.title)")
-            if candidate.kind == .file, !candidate.groupPath.isEmpty {
+            if let alternates {
+                Text(verbatim: alternates).font(.system(size: CGFloat(L.breadcrumbFontSize) - 2)).foregroundStyle(second)
+                    .frame(width: CGFloat(L.rowWidth) - 18, alignment: .trailing)
+                    .alignmentGuide(.top) { d in d[VerticalAlignment.firstTextBaseline] - CGFloat(L.nameBaseline) }
+                    .shellTarget("open quickly alternates \(candidate.title)")
+            }
+            if candidate.isSDK, !candidate.groupPath.isEmpty {
+                // An SDK result's breadcrumb is its module (P-087), without the project's mark.
+                OpenQuicklyBreadcrumb(groups: candidate.groupPath, color: second)
+                    .alignmentGuide(.top) { d in d[VerticalAlignment.firstTextBaseline] - CGFloat(L.breadcrumbBaseline) }
+                    .alignmentGuide(.leading) { _ in -CGFloat(L.nameX) }
+            } else if candidate.kind == .file, !candidate.groupPath.isEmpty {
                 YcodeSmallMark(size: CGFloat(L.breadcrumbGlyphSize))
                     .offset(x: CGFloat(L.nameX), y: CGFloat(L.breadcrumbGlyphCenter - L.breadcrumbGlyphSize / 2))
                 OpenQuicklyBreadcrumb(groups: candidate.groupPath, color: second)
@@ -168,7 +182,7 @@ struct OpenQuicklyRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(candidate.title)
+        .accessibilityLabel(alternates.map { "\(candidate.title), \($0)" } ?? candidate.title)
     }
 }
 

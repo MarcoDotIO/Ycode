@@ -17,7 +17,7 @@ import Testing
         #expect(ed.performFind(tag: 1) && ed.isShowingFindBar)
         ed.setFind("lines")
         #expect(ed.find.matches.count == 3)
-        #expect(ed.findBar.countLabel.stringValue.hasSuffix("of 3"))
+        #expect(ed.findBar.countLabel.stringValue == "3 matches")
         #expect(ed.textView.findMatches.count == 3)
         ed.findStep(forward: true)
         let sel = ed.textView.selectedRange()

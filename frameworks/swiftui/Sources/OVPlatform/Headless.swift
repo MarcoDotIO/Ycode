@@ -37,10 +37,15 @@ public final class HeadlessWindow: PlatformWindow {
     /// Tests: the area pop-ups may cover (nil: the window) and the
     /// display's usable size (nil: unknown).
     public var popupArea: CGRect?
+    /// Tests: where the window is (`setScreenOrigin`), nil until placed.
+    public private(set) var screenPosition: CGPoint?
+    public var screenOrigin: CGPoint? { screenPosition }
+    public func setScreenOrigin(_ origin: CGPoint) { screenPosition = origin }
+    public func restoreFromMinimized() { isMinimized = false }
     public var usableDisplaySize: CGSize?
     /// What the window was created with (tests): resizable, and its limits.
     public let isResizable: Bool
-    public let minimumSize: CGSize?
+    public private(set) var minimumSize: CGSize?
     public let maximumSize: CGSize?
     private weak var backend: HeadlessBackend?
 
@@ -65,8 +70,16 @@ public final class HeadlessWindow: PlatformWindow {
     }
 
     public func setSize(_ size: CGSize) {
+        // B6-OPENVIEWS: the window system keeps a window at its minimum.
+        var size = size
+        if let m = minimumSize { size = CGSize(width: max(size.width, m.width), height: max(size.height, m.height)) }
         self.size = size
         backend?.post(.window(id, .resized(size)))
+    }
+
+    public func setMinimumSize(_ size: CGSize) {
+        minimumSize = size
+        if self.size.width < size.width || self.size.height < size.height { setSize(self.size) }
     }
 
     public func present(_ frame: PixelBuffer) {
@@ -129,10 +142,39 @@ public final class HeadlessBackend: PlatformBackend {
     private var queue: [(time: TimeInterval, seq: Int, event: PlatformEvent)] = []
     private var seq = 0
 
-    public init(start: TimeInterval = 0, scale: Double = 2, refreshRate: Double = 60) {
+    /// B6-OPENVIEWS round 2: an app running on the headless back end
+    /// (`OV_PLATFORM=headless`, or no display) follows the wall clock and
+    /// serves the main queue while it waits, as the SDL back end does: its
+    /// timers, `Task.sleep` and walks (`OV_QUIT_AFTER`) move on. Before, with
+    /// nothing due the clock stood still and the loop spun without ever
+    /// running main-queue work. Tests keep the virtual clock (false).
+    public let followsWallClock: Bool
+    private var wallStart: Date?
+    private var wallStartTime: TimeInterval = 0
+    private var keepAlive: Timer?
+
+    public init(start: TimeInterval = 0, scale: Double = 2, refreshRate: Double = 60, followsWallClock: Bool = false) {
         now = start
         defaultScale = scale
         defaultRefreshRate = refreshRate
+        self.followsWallClock = followsWallClock
+    }
+
+    /// Waits on the wall clock until `target` (at most a slice), serving the
+    /// main queue, then moves the clock to the wall time.
+    private func waitOnWallClock(until target: TimeInterval?) {
+        if wallStart == nil {
+            wallStart = Date()
+            wallStartTime = now
+            // Keeps the main run loop from reporting itself empty.
+            let timer = Timer(timeInterval: 86_400, repeats: true) { _ in }
+            RunLoop.main.add(timer, forMode: .default)
+            keepAlive = timer
+        }
+        let slice = min(0.05, max(0, (target ?? .infinity) - now))
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: slice))
+        let wall = wallStartTime + Date().timeIntervalSince(wallStart ?? Date())
+        if wall > now { now = wall }
     }
 
     public var windows: [any PlatformWindow] { allWindows.filter { !$0.isClosed } }
@@ -177,6 +219,11 @@ public final class HeadlessBackend: PlatformBackend {
         // Nothing due: the clock jumps to the deadline or the next event.
         var target = deadline
         if let t = queue.first?.time { target = target.map { min($0, t) } ?? t }
+        if followsWallClock {
+            if target == nil { idleWaits += 1 }
+            waitOnWallClock(until: target)
+            return takeDue()
+        }
         guard let target else {
             idleWaits += 1
             return []
@@ -203,6 +250,15 @@ public final class HeadlessBackend: PlatformBackend {
     }
 
     public func shutdown() {
+        keepAlive?.invalidate()
+        keepAlive = nil
         for w in allWindows { w.close() }
+    }
+
+    /// Tests: the pointer shapes set, in order (repeats left out).
+    public private(set) var cursors: [PlatformCursor] = []
+
+    public func setCursor(_ cursor: PlatformCursor) {
+        if cursors.last != cursor { cursors.append(cursor) }
     }
 }

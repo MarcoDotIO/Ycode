@@ -188,11 +188,16 @@ public enum Theme {
         storage.addAttributes([.font: base, .foregroundColor: textColor], range: ns)
         if let doc, doc.units.count == storage.length, !r.isEmpty {
             var styles: [SyntaxTokenKind: [NSAttributedString.Key: Any]] = [:]
+            let json = doc.language == .json
             for t in doc.tokens(in: r) where t.kind.role != .identifier {
                 let tr = NSIntersectionRange(t.range, ns)
                 guard tr.length > 0 else { continue }
-                if styles[t.kind] == nil { styles[t.kind] = [.foregroundColor: color(forToken: t.kind), .font: font(forToken: t.kind) ?? base] }
-                storage.addAttributes(styles[t.kind]!, range: tr)
+                // P-055: a JSON key in the keyword's colour and weight.
+                let kind = json && t.kind == .key ? SyntaxTokenKind.keyword : t.kind
+                if styles[kind] == nil { styles[kind] = [.foregroundColor: color(forToken: kind), .font: font(forToken: kind) ?? base] }
+                storage.addAttributes(styles[kind]!, range: tr)
+                // P-055: a `// MARK:` line is drawn bold.
+                if t.kind == .comment, isMarkComment(doc.units, t.range) { storage.addAttribute(.font, value: boldFont, range: tr) }
                 // A doc comment's delimiters keep the source font (P-054).
                 if t.kind == .docComment, (styles[t.kind]?[.font] as? NSFont) != base {
                     for d in EditorDocCommentStyle.delimiters(in: storage.string as NSString, token: t.range) {
@@ -205,6 +210,13 @@ public enum Theme {
         if range == nil { stylePlaceholders(storage) } else { stylePlaceholders(storage, in: ns) }
         fixCellWidths(storage, in: ns)
         storage.endEditing()
+    }
+
+    /// Whether a comment token is a `// MARK:` line (P-055).
+    static func isMarkComment(_ units: [UInt16], _ range: NSRange) -> Bool {
+        let end = min(units.count, range.location + min(range.length, 24))
+        guard range.location < end else { return false }
+        return MinimapLandmarks.isMarkLine(Substring(String(decoding: units[range.location..<end], as: UTF16.self)))
     }
 
     /// Placeholder styling limited to a region.

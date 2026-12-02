@@ -18,21 +18,28 @@ import Testing
         func shown() -> [Int] { ed.gutter.visibleLines().map(\.line) }
         #expect(shown() == Array(1...16))
 
-        // ⌥⌘← on line 6 folds the function (lines 6–10 hidden).
+        // ⌥⌘← on line 6 folds the function: its body and its closing
+        // brace's line are hidden (`{ ••• }` on line 5, P-057).
         ed.reveal(line: 6)
         ed.fold(nil)
-        #expect(ed.hiddenLines == Set(6...10))
-        #expect(shown() == [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16])
+        #expect(ed.hiddenLines == Set(6...11))
+        #expect(shown() == [1, 2, 3, 4, 5, 12, 13, 14, 15, 16])
         #expect(ed.gutter.foldStarts[5] == true && ed.gutter.foldStarts[2] == false)
+        // The insertion point stays on the fold line.
+        #expect(ed.currentLine == 5)
         _ = try WindowSnapshotTests().render(wc.window!.contentView!.superview!, to: "editor-folded.png")
 
-        // The ribbon toggles the struct; Unfold All restores everything.
+        // The ribbon toggles the struct (the caret goes to its fold line);
+        // Unfold there opens the struct, the function stays folded.
         ed.toggleFold(at: 2)
-        #expect(shown() == [1, 2, 12, 13, 14, 15, 16])
-        ed.unfold(nil) // insertion point is inside both
+        #expect(shown() == [1, 2, 13, 14, 15, 16])
+        #expect(ed.currentLine == 2)
+        ed.unfold(nil)
+        #expect(ed.hiddenLines == Set(6...11))
+        ed.unfoldAll(nil)
         #expect(ed.hiddenLines.isEmpty && shown() == Array(1...16))
         ed.foldAll(nil)
-        #expect(shown() == [1, 2, 12, 13, 14, 15, 16])
+        #expect(shown() == [1, 2, 13, 14, 15, 16])
         ed.unfoldAll(nil)
         #expect(shown() == Array(1...16))
         // Folding never changes the text.

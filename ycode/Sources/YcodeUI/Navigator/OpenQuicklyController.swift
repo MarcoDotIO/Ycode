@@ -19,6 +19,8 @@ public final class OpenQuicklyController: NSViewController, NSTableViewDataSourc
     let scroll = NSScrollView()
     private var candidates: [FuzzyMatch.Candidate]
     public private(set) var results: [FuzzyMatch.Candidate] = []
+    /// The rows: each result with its grouped alternates (P-087).
+    public private(set) var rows: [OpenQuicklyResultRow] = []
     public var onOpen: ((FuzzyMatch.Candidate) -> Void)?
     /// Closes the panel when the controller is not presented as a sheet
     /// (the glass panel of `liquid-glass-ycode.md` §7).
@@ -112,7 +114,14 @@ public final class OpenQuicklyController: NSViewController, NSTableViewDataSourc
     public func search(_ q: String) {
         _ = view
         if field.stringValue != q { field.stringValue = q }
-        results = q.trimmingCharacters(in: .whitespaces).isEmpty ? [] : FuzzyMatch.search(q, in: candidates)
+        // P-087: the SDK too (read once in the background; the search runs
+        // again when it is in), a file and its same-named symbol in one row.
+        let sdk = OpenQuicklySDK.current { [weak self] in
+            guard let self, self.isViewLoaded, !self.field.stringValue.isEmpty else { return }
+            self.search(self.field.stringValue)
+        }
+        rows = q.trimmingCharacters(in: .whitespaces).isEmpty ? [] : OpenQuicklyResultRow.search(q, project: candidates, sdk: sdk)
+        results = rows.map(\.candidate)
         table.reloadData()
         if !results.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
         resizeForResults()
@@ -168,7 +177,7 @@ public final class OpenQuicklyController: NSViewController, NSTableViewDataSourc
 
     public func tableView(_ tableView: NSTableView, viewFor c: NSTableColumn?, row: Int) -> NSView? {
         let cell = (tableView.makeView(withIdentifier: OpenQuicklyCell.id, owner: nil) as? OpenQuicklyCell) ?? OpenQuicklyCell()
-        cell.show(results[row])
+        cell.show(results[row], alternates: rows.indices.contains(row) ? rows[row].alternatesText : nil)
         return cell
     }
 
@@ -258,6 +267,8 @@ final class OpenQuicklyCell: NSTableCellView {
     /// A file's group path, drawn with the thin chevrons (round 10, row 242).
     let breadcrumb = OpenQuicklyBreadcrumbView()
     private(set) var candidate: FuzzyMatch.Candidate?
+    /// "1 Alternate" at the row's right (P-087).
+    let alternates = NSTextField(labelWithString: "")
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: L.rowWidth, height: L.rowHeight))
@@ -268,7 +279,10 @@ final class OpenQuicklyCell: NSTableCellView {
         name.lineBreakMode = .byTruncatingMiddle
         detail.font = .systemFont(ofSize: CGFloat(L.breadcrumbFontSize))
         detail.lineBreakMode = .byTruncatingMiddle
-        for v in [glyph, name, projectGlyph, detail, breadcrumb] { addSubview(v) }
+        alternates.font = .systemFont(ofSize: CGFloat(L.breadcrumbFontSize) - 2)
+        alternates.alignment = .right
+        alternates.setAccessibilityIdentifier("openquickly.alternates")
+        for v in [glyph, name, projectGlyph, detail, breadcrumb, alternates] { addSubview(v) }
         textField = name
         imageView = glyph
     }
@@ -282,8 +296,10 @@ final class OpenQuicklyCell: NSTableCellView {
 
     override var backgroundStyle: NSView.BackgroundStyle { didSet { if oldValue != backgroundStyle { restyle() } } }
 
-    func show(_ c: FuzzyMatch.Candidate) {
+    func show(_ c: FuzzyMatch.Candidate, alternates text: String? = nil) {
         candidate = c
+        alternates.stringValue = text ?? ""
+        alternates.isHidden = text == nil
         restyle()
         needsLayout = true
     }
@@ -303,6 +319,10 @@ final class OpenQuicklyCell: NSTableCellView {
         let dx = projectGlyph.isHidden ? x : CGFloat(L.nameX) + b + CGFloat(L.breadcrumbGap) - 2
         detail.frame = NSRect(x: dx, y: CGFloat(L.breadcrumbBaseline) - Self.baselineOffset(detail), width: bounds.width - dx - 12, height: detailH)
         breadcrumb.frame = NSRect(x: dx + 2, y: 0, width: max(0, bounds.width - dx - 14), height: bounds.height)
+        let aw = alternates.isHidden ? 0 : ceil(alternates.intrinsicContentSize.width)
+        alternates.frame = NSRect(x: bounds.width - aw - 18, y: CGFloat(L.nameBaseline) - Self.baselineOffset(alternates), width: aw,
+                                  height: ceil(alternates.intrinsicContentSize.height))
+        if aw > 0 { name.frame.size.width = max(0, alternates.frame.minX - 8 - name.frame.minX) }
     }
 
     /// From a label's frame top to its first baseline.
@@ -320,6 +340,7 @@ final class OpenQuicklyCell: NSTableCellView {
         text.append(NSAttributedString(string: ext, attributes: [.font: font, .foregroundColor: dim]))
         name.attributedStringValue = text
         detail.textColor = selected ? .white : .secondaryLabelColor
+        alternates.textColor = selected ? .white : .secondaryLabelColor
         breadcrumb.color = detail.textColor ?? .secondaryLabelColor
         if c.kind == .file {
             glyph.show(fileName: c.title, box: FileGlyphs.openQuicklyBox)
@@ -329,11 +350,12 @@ final class OpenQuicklyCell: NSTableCellView {
             glyph.tint = OpenQuicklyGlyphs.tint(for: c, selected: false)
         }
         glyph.isOnSelection = selected
-        if c.kind == .file, !c.groupPath.isEmpty {
+        if c.kind == .file || c.isSDK, !c.groupPath.isEmpty {
+            // An SDK result's breadcrumb is its module (P-087), without the project's mark.
             detail.stringValue = L.breadcrumb(c.groupPath)
             breadcrumb.groups = c.groupPath
             projectGlyph.image = OpenQuicklyGlyphs.projectImage()
-            projectGlyph.isHidden = false
+            projectGlyph.isHidden = c.isSDK
         } else {
             detail.stringValue = c.line.map { "\(c.detail):\($0)" } ?? c.detail
             breadcrumb.groups = []
@@ -342,7 +364,7 @@ final class OpenQuicklyCell: NSTableCellView {
         // The path's text is drawn by the breadcrumb view (its chevrons are
         // not a character); the label keeps the text for the other kinds.
         detail.alphaValue = breadcrumb.groups.isEmpty ? 1 : 0
-        setAccessibilityLabel(c.title)
+        setAccessibilityLabel(alternates.isHidden ? c.title : "\(c.title), \(alternates.stringValue)")
     }
 }
 

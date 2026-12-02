@@ -41,7 +41,6 @@ extension WorkspaceShellModel {
         let text = filterText(navigator)
         navigatorState.appliedFilter[navigator] = text
         navigatorState.lastFilterAppliedAt = Date()
-        if navigator == ShellNavigator.symbols.selectorIndex, symbols.filterText != text { symbols.filterText = text }
     }
 
     /// The filter settled: the field ended editing, or the navigator was
@@ -104,7 +103,7 @@ extension WorkspaceShellModel {
 
     /// The Project navigator's rows as drawn: through the filter and its toggles.
     public var filteredProjectRows: [OutlineRow] {
-        OutlineRows.project(root, expanded: expanded, hideExtensions: hidesFileExtensions, edited: editedPaths, badges: sourceControl.badges,
+        OutlineRows.project(root, expanded: expanded, hideExtensions: hidesFileExtensions, edited: editedPaths, badges: navigatorBadges,
                             filter: appliedFilter(ShellNavigator.project.selectorIndex), keep: projectFilterKeep,
                             sections: packageSection.map { [$0] } ?? [])
     }
@@ -144,7 +143,7 @@ extension WorkspaceShellModel {
         switch navigator {
         case .project: return false
         case .sourceControl: rows = sourceControl.rows
-        case .symbols: return false   // the Symbol navigator filters through its own model
+        case .bookmarks: rows = bookmarks.rows(incompleteOnly: bookmarksIncompleteOnly)
         case .find: rows = OutlineRows.find(findRows, collapsed: [])
         case .issues: rows = OutlineRows.issues(issueGroups, collapsed: [])
         case .tests: rows = testing.rows

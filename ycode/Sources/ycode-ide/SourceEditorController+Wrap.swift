@@ -27,6 +27,8 @@ final class EditorWrapState {
     fileprivate var firstRow: [Int] = [0, 1]
     /// The row pitch the rows were made with (a font change re-wraps).
     fileprivate var lineHeight: CGFloat = 0
+    /// The folds the rows were made for (`EditorFoldState.revision`).
+    fileprivate var foldRevision = -1
 
     func readPreferences() {
         wraps = Preferences.shared.wrapLines
@@ -48,11 +50,14 @@ extension SourceEditorController {
         let w = wrap
         let columns = wrapColumns ?? 0
         let key = (buffer.textRevision, columns, layout.tabWidth, w.indents)
-        if let k = w.key, k == key, w.lineHeight == lineHeight { return w }
+        let folds = self.folds   // folded lines take no row (+Folding.swift)
+        if let k = w.key, k == key, w.lineHeight == lineHeight, w.foldRevision == folds.revision { return w }
         // A re-wrap of the same text keeps the first visible logical line at
         // the top, at the same place in its rows (I.4, row 179).
-        let previous = w.key?.revision == buffer.textRevision && w.lineHeight > 0 ? (rows: w.firstRow, pitch: w.lineHeight) : nil
+        let previous = w.key?.revision == buffer.textRevision && w.lineHeight > 0 && w.foldRevision == folds.revision ? (rows: w.firstRow, pitch: w.lineHeight) : nil
         w.key = key
+        w.foldRevision = folds.revision
+        let hidden = folds.hidden
         w.lineHeight = lineHeight
         w.starts = [:]
         w.indent = [:]
@@ -64,6 +69,7 @@ extension SourceEditorController {
         let tab = layout.tabWidth
         for n in 0..<count {
             first[n] = row
+            if !hidden.isEmpty, hidden.contains(n + 1) { continue }
             row += 1
             guard columns > 0 else { continue }
             let r = doc.lineRange(n)

@@ -41,6 +41,27 @@ enum TooltipMetrics {
     static let maxWidth: CGFloat = 320
 }
 
+/// The tooltip's look (B6-OPENVIEWS piece 5; `specs/ui/control-states.md`
+/// §8: dark fill #444446 with a 1-pt #101012 outline, one line 24 pt tall,
+/// the left edge at the pointer's x; the macOS IDE's `ToolTipBox`: corners
+/// 5, 8 pt each side, the 11-pt tooltip font). The light tooltip was not
+/// recorded (§10 item 3): the window background with a separator outline,
+/// as the macOS IDE draws it. An app may set its own once at launch.
+@MainActor
+public enum TooltipAppearance {
+    public static var darkFill = Color(ycodeHex: 0x444446)
+    public static var darkOutline = Color(ycodeHex: 0x101012)
+    public static var lightFill = Color(ycodeHex: 0xECECEC)
+    public static var lightOutline = Color(ycodeHex: 0x000000, opacity: 0.1)
+    public static var darkText = Color(ycodeHex: 0xFFFFFF, opacity: 0.85)
+    public static var lightText = Color(ycodeHex: 0x000000, opacity: 0.85)
+    public static var cornerRadius: CGFloat = 5
+    /// One line's height (the box grows for more lines).
+    public static var lineHeight: CGFloat = 24
+    public static var horizontalPadding: CGFloat = 8
+    public static var fontSize: CGFloat = 11
+}
+
 /// The tooltip a window shows.
 @MainActor
 @Observable
@@ -50,6 +71,18 @@ package final class TooltipCenter {
         /// The pointer in window coordinates when the tip appeared.
         package let point: CGPoint
         package let owner: ObjectIdentifier
+        /// B6-OPENVIEWS: the text with its styles (a tab's bold title over
+        /// its path); nil draws `text`.
+        package var styled: Text?
+
+        package init(text: String, point: CGPoint, owner: ObjectIdentifier, styled: Text? = nil) {
+            self.text = text
+            self.point = point
+            self.owner = owner
+            self.styled = styled
+        }
+
+        package static func == (a: Tip, b: Tip) -> Bool { a.text == b.text && a.point == b.point && a.owner == b.owner }
     }
 
     package private(set) var current: Tip?
@@ -152,6 +185,10 @@ package final class TooltipCenter {
 @MainActor
 final class HelpState: HoverHandling {
     var text: String
+    /// B6-OPENVIEWS: the styled text, and this view's own delay (nil:
+    /// `TooltipTimings.delay`).
+    var styled: Text?
+    var delay: TimeInterval?
     weak var services: WindowServices?
     private var inside = false
     private var point = CGPoint.zero
@@ -173,8 +210,8 @@ final class HelpState: HoverHandling {
             guard !inside else { return }
             inside = true
             guard !text.isEmpty else { return }
-            if !center.arrive(.init(text: text, point: point, owner: id), at: now) {
-                services.setTimer(self, at: now + TooltipTimings.delay) { [weak self] _ in self?.fire() }
+            if !center.arrive(.init(text: text, point: point, owner: id, styled: styled), at: now) {
+                services.setTimer(self, at: now + (delay ?? TooltipTimings.delay)) { [weak self] _ in self?.fire() }
             }
         } else if inside {
             inside = false
@@ -186,7 +223,7 @@ final class HelpState: HoverHandling {
     private func fire() {
         guard inside, !text.isEmpty, let services else { return }
         services.tooltips.services = services
-        services.tooltips.show(.init(text: text, point: point, owner: ObjectIdentifier(self)))
+        services.tooltips.show(.init(text: text, point: point, owner: ObjectIdentifier(self), styled: styled))
     }
 
     func removed() {
@@ -199,10 +236,14 @@ final class HelpState: HoverHandling {
 
 struct HelpModifier: PrimitiveModifier {
     let text: String
+    var styled: Text?
+    var delay: TimeInterval?
 
     private func sync(_ node: ViewNode) {
         let s = (node.primitiveState as? HelpState) ?? HelpState(text: text)
         s.text = text
+        s.styled = styled
+        s.delay = delay
         s.services = node.environment._windowServices
         node.primitiveState = s
     }
@@ -224,6 +265,15 @@ extension View {
 
     @_disfavoredOverload
     public func help<S: StringProtocol>(_ text: S) -> some View { help(Text(verbatim: String(text))) }
+
+    /// OpenViews (not SwiftUI API, B6-OPENVIEWS): help text whose tooltip
+    /// keeps the text's styles (bold runs; a newline starts a line) and
+    /// comes after `delay` seconds instead of `TooltipTimings.delay` (an
+    /// editor tab's rich tooltip: 1.1 s).
+    public func help(_ text: Text, delay: TimeInterval) -> some View {
+        let s = text.plainString
+        return modifier(HelpModifier(text: s, styled: text, delay: delay)).accessibilityHint(Text(verbatim: s))
+    }
 }
 
 /// The window's tooltip layer (over the content, presentations and
@@ -234,19 +284,22 @@ struct TooltipLayer: View {
 
     var body: some View {
         if let tip = center.current {
-            let palette = ControlPalette(scheme)
+            let a = TooltipAppearance.self
+            let dark = scheme == .dark
             let fading = center.fading
+            let shape = RoundedRectangle(cornerRadius: a.cornerRadius)
             TooltipPlacement(point: tip.point) {
-                Text(verbatim: tip.text)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
+                (tip.styled ?? Text(verbatim: tip.text))
+                    .font(.system(size: a.fontSize))
+                    .foregroundStyle(dark ? a.darkText : a.lightText)
                     .lineLimit(4)
                     .frame(maxWidth: TooltipMetrics.maxWidth, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, a.horizontalPadding)
                     .padding(.vertical, 4)
-                    .background(palette.menuBackground)
-                    .overlay { Rectangle().strokeBorder(palette.outline, lineWidth: 1) }
+                    .frame(minHeight: a.lineHeight)
+                    .background(shape.fill(dark ? a.darkFill : a.lightFill))
+                    .overlay { shape.strokeBorder(dark ? a.darkOutline : a.lightOutline, lineWidth: 1) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Leaving: a linear fade to nothing (`TooltipTimings.fade`).
@@ -269,7 +322,11 @@ struct TooltipPlacement: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let s = subviews.first else { return }
-        let size = s.sizeThatFits(ProposedViewSize(width: min(TooltipMetrics.maxWidth + 14, bounds.width - 8), height: nil))
+        // B6-OPENVIEWS: the box hugs its text (one line up to the maximum
+        // width, then wrapped there), as the macOS IDE's tooltip panel does.
+        let widest = min(TooltipMetrics.maxWidth + 16, bounds.width - 8)
+        var size = s.sizeThatFits(.unspecified)
+        if size.width > widest { size = s.sizeThatFits(ProposedViewSize(width: widest, height: nil)) }
         var x = bounds.minX + point.x
         var y = bounds.minY + point.y + TooltipMetrics.offset
         x = max(bounds.minX + 4, min(x, bounds.maxX - size.width - 4))

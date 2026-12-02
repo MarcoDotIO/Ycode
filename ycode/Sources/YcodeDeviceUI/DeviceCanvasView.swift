@@ -108,6 +108,11 @@ public final class DeviceCanvasView: NSView, DeviceLiveSessionObserver {
     private let elsewhereDetail = NSTextField(labelWithString: "")
     private let elsewhereButton = NSButton(title: "", target: nil, action: nil)
     private var elsewhere: (title: String, detail: String, action: String)?
+    /// The live picture of a device another app shows (device-hub.md §I.19):
+    /// drawn in the screen's place, and a click on it acts as the capsule's
+    /// button. Nil: none (the screen stays black).
+    public private(set) var elsewherePicture: CGImage?
+    private let elsewherePictureTarget = ElsewherePictureTarget()
     /// Controls that act although the device is not live here (their
     /// command goes to `commandFallback`); the others show
     /// `unavailableControlsReason`.
@@ -237,8 +242,26 @@ public final class DeviceCanvasView: NSView, DeviceLiveSessionObserver {
         statusAction = nil
         statusBusy = false
         elsewhere = (title, detail, action)
+        elsewherePicture = nil
         refreshGeometry()
         refreshState()
+    }
+
+    /// The live picture of the device `showElsewhere` shows (nil: none).
+    public func setElsewherePicture(_ image: CGImage?) {
+        guard elsewhere != nil else { return }
+        elsewherePicture = image
+        frameView.screen.image = image
+        updateElsewherePictureTarget()
+    }
+
+    /// The capsule's second line (the device's state) changes in place.
+    public func setElsewhereDetail(_ detail: String) {
+        guard var e = elsewhere, e.detail != detail else { return }
+        e.detail = detail
+        elsewhere = e
+        updateElsewhere()
+        needsLayout = true
     }
 
     /// A centred message ("No Selection", "Multiple Devices Selected").
@@ -322,6 +345,7 @@ public final class DeviceCanvasView: NSView, DeviceLiveSessionObserver {
 
     /// The capsule over a device another app shows (`showElsewhere`).
     private func updateElsewhere() {
+        updateElsewherePictureTarget()
         guard let e = elsewhere else {
             elsewhereCapsule?.removeFromSuperview()
             elsewhereCapsule = nil
@@ -343,6 +367,7 @@ public final class DeviceCanvasView: NSView, DeviceLiveSessionObserver {
         elsewhereButton.target = self
         elsewhereButton.action = #selector(actionClicked)
         elsewhereButton.setAccessibilityLabel(e.action)
+        elsewhereCapsule?.setAccessibilityLabel("\(e.title), \(e.detail)")
         guard elsewhereCapsule == nil else { return }
         let text = NSStackView(views: [elsewhereTitle, elsewhereDetail])
         text.orientation = .vertical
@@ -361,6 +386,24 @@ public final class DeviceCanvasView: NSView, DeviceLiveSessionObserver {
     }
 
     static let elsewhereHeight: CGFloat = 48
+
+    /// The click target over the live picture: there while one is shown.
+    private func updateElsewherePictureTarget() {
+        guard let e = elsewhere, elsewherePicture != nil else {
+            if elsewhere == nil { elsewherePicture = nil }
+            elsewherePictureTarget.removeFromSuperview()
+            return
+        }
+        elsewherePictureTarget.describe(action: e.action)
+        elsewherePictureTarget.onClick = { [weak self] in self?.actionClicked() }
+        if elsewherePictureTarget.superview !== frameView.screen {
+            elsewherePictureTarget.frame = frameView.screen.bounds
+            frameView.screen.addSubview(elsewherePictureTarget)
+        }
+    }
+
+    /// The live picture's click target, while one is shown (tests).
+    var elsewherePictureClickTarget: ElsewherePictureTarget? { elsewherePictureTarget.superview == nil ? nil : elsewherePictureTarget }
 
     /// The capsule's texts and button title (tests).
     public var elsewhereTexts: (title: String, detail: String, action: String)? { elsewhere }

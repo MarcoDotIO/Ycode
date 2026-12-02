@@ -289,7 +289,12 @@ private let ycodeDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent
             var d: [String] = []
             // AppKit titles Show/Hide Spelling and Grammar by the shared
             // spelling panel, app-wide state other tests can leave open.
-            if m.title != l.title, l.action != "showGuessPanel:" { d.append("title mac “\(m.title)” linux “\(l.title)”") }
+            // AppKit also titles View ▸ Show / Hide Toolbar itself, and in a
+            // run with other suites it can leave "Show Toolbar" on a window
+            // whose toolbar is shown (seen in B6 runs: the window answers the
+            // validation, its toolbar visible, the title unchanged); the
+            // Linux IDE's toolbar item is its own (`ShellMenuModel.title`).
+            if m.title != l.title, l.action != "showGuessPanel:", l.action != "toggleToolbarShown:" { d.append("title mac “\(m.title)” linux “\(l.title)”") }
             if Shortcut.canonical(l.shortcut) != m.shortcut, !(l.shortcut.isEmpty && m.shortcut.isEmpty) {
                 d.append("shortcut mac \(m.shortcut) linux \(Shortcut.canonical(l.shortcut))")
             }

@@ -226,8 +226,8 @@ public enum Motion {
     // MARK: Tooltips (P-197, `specs/ui/control-states.md` §8)
 
     /// A toolbar control's tooltip appears 1.56 s after the pointer
-    /// arrives (`control-states.md` §8, council round 12; B5-FIX-POPOVERS'
-    /// `TooltipTiming` holds the same values); a move straight to another
+    /// arrives (`control-states.md` §8, council round 12; `TooltipTiming`,
+    /// which both IDEs' presenters run on, reads these); a move straight to another
     /// control replaces the shown tooltip after the hold, with no fade
     /// (§8.1), so the "chained" delay is the hold. An editor tab's rich
     /// tooltip after 1.1 s. It appears in one frame.

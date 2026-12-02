@@ -40,7 +40,7 @@ public final class WorkspaceShellModel {
     @ObservationIgnored let userStateURL: URL?
     /// The selected row's id.
     public var selection: String? {
-        didSet { if selection != oldValue, let id = selection, let item = root.find(id: id), item.isFile, let p = item.path { open(p) } }
+        didSet { if selection != oldValue, let id = selection, let item = root.find(id: id), item.isFile, let p = item.path { openFromNavigator(p) } }
     }
 
     // MARK: Editor
@@ -75,6 +75,10 @@ public final class WorkspaceShellModel {
     @ObservationIgnored var languageUpdates: [String: Task<Void, Never>] = [:]
     /// The editor panes; the focused one shows `document` (+Panes.swift).
     public let panes = ShellEditorPanes()
+    /// The editor tabs; the selected one's panes are `panes` (+EditorTabs.swift, P-063).
+    public let editorTabs = ShellEditorTabs()
+    /// View ▸ Editor ⌃1–⌃6 asking the focused jump bar to open a menu (+JumpBarMenus.swift).
+    public let jumpBarMenuRequests = ShellJumpBarMenuRequests()
     /// The panes' scrolling for restore on reopen (+Restore.swift, W7.1).
     @ObservationIgnored public let restore = ShellWindowRestore()
     /// Find and Replace in the open file.
@@ -89,6 +93,11 @@ public final class WorkspaceShellModel {
     public internal(set) var editorFocusCount = 0
     /// The issues of the open file, by 1-based line.
     public private(set) var editorIssues: [Int: EditorLineIssue] = [:]
+    /// The inline issues' lines through edits and reloads, by file
+    /// (bug 5, `IssueLineTracker`), and each file's line count after its
+    /// last change.
+    @ObservationIgnored var issueLines: [String: IssueLineTracker<EditorIssueKey>] = [:]
+    @ObservationIgnored var issueLineCounts: [String: Int] = [:]
     /// The line the editor marks and scrolls to (from Find, an issue, or
     /// Jump), 1-based.
     public private(set) var markedLine: Int?
@@ -102,9 +111,16 @@ public final class WorkspaceShellModel {
 
     public var findText = ""
     public var findIgnoreCase = true
-    public private(set) var find = FindNavigatorModel()
-    public private(set) var findRows: [FindFileRow] = []
-    public private(set) var isSearching = false
+    public internal(set) var find = FindNavigatorModel()
+    public internal(set) var findRows: [FindFileRow] = []
+    public internal(set) var isSearching = false
+    /// The Find navigator's options, scope, semantic results and Replace
+    /// (WorkspaceShellModel+FindNavigator.swift; P-053).
+    public let findNav = ShellFindNavigatorState()
+    /// The File inspector's control state (WorkspaceShellModel+FileInspectorEdits.swift; P-095).
+    public let fileInspectorState = ShellFileInspectorState()
+    /// The menu commands' state (ShellMenuCoverage.swift; P-213).
+    public let menuCoverage = ShellMenuCoverageState()
     /// The selected result row (a match row's id).
     public var findSelection: String? {
         didSet { if findSelection != oldValue, let id = findSelection { openFindResult(id) } }
@@ -113,11 +129,11 @@ public final class WorkspaceShellModel {
     public private(set) var findFocusCount = 0
     /// The title of results a language request put there ("greet — 3
     /// references"), in place of the count; a search clears it.
-    public private(set) var findResultsTitle: String?
+    public internal(set) var findResultsTitle: String?
     /// Find ▸ Find Call Hierarchy's tree, shown in place of the results
     /// (CallHierarchyRows.swift).
     public let callHierarchy = CallHierarchyModel()
-    @ObservationIgnored private var findTask: Task<Void, Never>?
+    @ObservationIgnored var findTask: Task<Void, Never>?
 
     // MARK: Issues, activity, logs
 
@@ -157,15 +173,27 @@ public final class WorkspaceShellModel {
 
     /// Quick Help, Jump to Definition, rename and their state.
     public let languageFeatures = ShellLanguageFeatures()
-    /// The Symbol navigator (SymbolNavigatorModel.swift).
-    public let symbols: SymbolNavigatorModel
+    /// The Bookmark navigator (ShellBookmarks.swift; P-050).
+    public let bookmarks = ShellBookmarksModel()
 
     // MARK: Toolbar
 
     public private(set) var schemes: [String]
     public private(set) var destinations: [Destination]
-    public var scheme: String? { didSet { session.scheme = scheme } }
-    public var destination: Destination? { didSet { session.destination = destination } }
+    public var scheme: String? {
+        didSet {
+            session.scheme = scheme
+            schemeChanged(from: oldValue)   // +WindowBehaviour.swift (P-034, L-020)
+        }
+    }
+    public var destination: Destination? {
+        didSet {
+            session.destination = destination
+            destinationChosen()   // +WindowBehaviour.swift (P-034, L-020)
+        }
+    }
+    /// A remembered destination is being put back (not a choice to remember).
+    @ObservationIgnored var restoringDestination = false
 
     public init(session: WorkspaceSession) {
         self.session = session
@@ -174,7 +202,6 @@ public final class WorkspaceShellModel {
         scm.mergeProject = MergeSheetProject(workspace: session.model)   // the merge sheet's jump bar
         sourceControl = scm
         testing = TestShellModel(session: session)
-        symbols = SymbolNavigatorModel()
         let root = NavigatorItem(session.model.root)
         self.root = root
         userStateURL = Self.stateFileURL(for: session.model)
@@ -193,6 +220,7 @@ public final class WorkspaceShellModel {
         assistant.workspace = self
         connectSourceControl()
         connectPreviewCanvas()
+        bookmarks.attach(containerURL: session.model.url, isPackage: session.model.kind == .package)
     }
 
     /// Opens a workspace: an `.xcodeproj`, `.xcworkspace`, `Package.swift`
@@ -376,38 +404,6 @@ public final class WorkspaceShellModel {
         findFocusCount += 1
     }
 
-    /// Searches every file of the workspace (`FindEngine`), up to 1000
-    /// matches; rows fill in as files finish.
-    public func runFind() {
-        findTask?.cancel()
-        findResultsTitle = nil
-        callHierarchy.show(nil)
-        let text = findText
-        find.query = FindQuery(text, ignoreCase: findIgnoreCase)
-        find.begin()
-        findRows = []
-        findSelection = nil
-        guard !text.isEmpty else { return }
-        find.noteRecent(text)
-        let files = FindScopeResolver(root: session.model.root).candidates(for: .workspace)
-        let request = FindEngine.Request(query: find.query, files: files)
-        isSearching = true
-        findTask = Task { [weak self] in
-            for await event in FindEngine.stream(request) {
-                guard let self, !Task.isCancelled else { return }
-                switch event {
-                case .file(let f):
-                    self.find.append(f)
-                    self.findRows = FindMatchRow.rows(self.find.results)
-                case .finished(let s):
-                    self.find.finish(s)
-                    self.findRows = FindMatchRow.rows(self.find.results)
-                    self.isSearching = false
-                }
-            }
-        }
-    }
-
     /// Waits for the running search (tests, drivers).
     public func waitForFind() async { await findTask?.value }
 
@@ -471,7 +467,35 @@ public final class WorkspaceShellModel {
             if let have = out[line], have.isError || !isError { continue }
             out[line] = EditorLineIssue(isError: isError, message: row.message)
         }
-        if out != editorIssues { editorIssues = out }
+        // Each issue keeps the line edits moved it to; one a reload dropped
+        // stays dropped (bug 5, EditorIssueKey.swift).
+        let shown = EditorIssueKey.place(out, in: &issueLines[target, default: IssueLineTracker()])
+        if shown != editorIssues { editorIssues = shown }
+    }
+
+    /// A document changed: its issues below the change move with the text
+    /// (bug 5). `range` is where the new text starts.
+    func moveIssues(in d: EditorDocument, range: NSRange) {
+        let target = IssueMerge.canonicalPath(d.path)
+        let count = d.buffer.document.lineCount
+        let before = issueLineCounts[target] ?? count
+        issueLineCounts[target] = count
+        guard count != before, issueLines[target]?.shown.isEmpty == false else { return }
+        // An edit at a line's start moves that line too.
+        let at = min(range.location, d.buffer.length)
+        let n = d.buffer.document.line(containing: at)
+        let start = d.buffer.document.lineStart(n) == at ? n : n + 1
+        issueLines[target]?.edited(startLine: start, removedLines: max(0, before - count), addedLines: max(0, count - before))
+        if d === editor { syncEditorIssues() }
+    }
+
+    /// A document was reloaded from disk: its issues are dropped until new
+    /// ones come (bug 5).
+    func dropIssuesForReload(_ d: EditorDocument) {
+        let target = IssueMerge.canonicalPath(d.path)
+        issueLines[target]?.reloaded()
+        issueLineCounts[target] = d.buffer.document.lineCount
+        if d === editor { syncEditorIssues() }
     }
 
     /// Navigate ▸ Jump to Next / Previous Issue (⌘', ⇧⌘'): the issue after
@@ -503,6 +527,7 @@ public final class WorkspaceShellModel {
         isDebugAreaShown = true
         debugPane = .buildLog
         buildCount += 1
+        for k in issueLines.keys { issueLines[k]?.forget() }   // the build's issues describe the text as it is (bug 5)
         let result = await session.build(action)
         buildLog = session.buildLog
         syncIssues()
@@ -612,6 +637,7 @@ public final class WorkspaceShellModel {
         case _ where c.isAssistant: isAssistantCommandEnabled(c)
         case _ where c.isSourceControl: sourceControl.isEnabled(c.action.selector)
         case _ where c.isPreviewCommand: isPreviewCommandEnabled(c)
+        case _ where c.isFolding: canFold   // EditorFoldingCommands.swift (P-060)
         default: true
         }
     }
@@ -634,7 +660,7 @@ public final class WorkspaceShellModel {
         case .showSourceControlNavigator: show(.sourceControl)
         case .showTestNavigator: show(.tests)
         case .showReportNavigator: show(.reports)
-        case .showSymbolNavigator: show(.symbols)
+        case .showBookmarkNavigator: show(.bookmarks)
         case .jumpToDefinition, .jumpToOriginalSource, .renameSymbol, .showQuickHelp, .findSelectedSymbol, .showCallHierarchy,
              .showFileInspector, .showQuickHelpInspector:
             performLanguage(c)
@@ -665,6 +691,7 @@ public final class WorkspaceShellModel {
             performEditing(c)
         case _ where c.isAssistant: performAssistantCommand(c)
         case _ where c.isPreviewCommand: performPreviewCommand(c)
+        case _ where c.isFolding: performFolding(c.action.selector)   // EditorFoldingCommands.swift (P-060)
         default:
             if c.isSourceControl { sourceControl.performIntegrate(c.action.selector) }
         }

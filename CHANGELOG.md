@@ -6,6 +6,85 @@ Notable changes to Ycode are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-beta.6] - 2026-12-01
+
+Beta 6 is about the editor in depth and its overlays, on both IDEs: folding, the minimap, several insertion points,
+editor tabs and the Start Page, jump-bar menus and Related Items, the find bar, completion, Quick Help, rename and Open
+Quickly. Device Hub on macOS now shows a live picture of the Mac's simulators. The Linux IDE gains the Bookmark navigator,
+the Find navigator, a working File inspector and many more working menu items.
+
+### Added
+
+- **Folding on Linux:** fold regions, Fold and Unfold (⌃⌥← and ⌃⌥→, Methods with ⇧), Unfold All and the comment-block
+  commands, the optional fold ribbon, and the folded `{ ••• }` token, as on macOS.
+- **Several insertion points:** ⌃⇧-click adds an insertion point; ⌃⇧-click on one removes it. Typing, deleting, Paste and
+  Cut act at every point as one undo step, the arrow keys move every point, and the status bar reads "N selected ranges".
+  Editor ▸ Selection's commands work on Linux.
+- **Rename mode:** Refactor ▸ Rename… opens its own tab with a toggle and a count for code, file names, comments, strings
+  and other text, and excerpts of every affected file. The new name is typed in place.
+- **⌘3 on Linux is the Bookmark navigator** (owner decision 13). Bookmarks are shared with macOS, and Linux's Symbol
+  navigator is gone; symbol search stays in Open Quickly.
+- **The Linux Find navigator:** modes, kinds and match styles, the case toggle, recent searches, scopes, bold matches, and
+  Replace with a checkbox per row, previews and undo.
+- **Linux menus:** Window ▸ Minimize, Zoom and Bring All to Front; Enter Full Screen; Show Fonts and Show Colors with
+  font and colour panels; Show All; Editor ▸ Syntax Coloring. 63 of the 142 items that macOS enables and Linux didn't now
+  work on Linux.
+- **Device Hub's live picture (macOS):** a running Mac simulator shows a view-only live picture in the hub, refreshed
+  about two to three times a second while you look at it. A click on it opens the simulator viewer, where you interact.
+
+### Changed
+
+- **Folding:** the folded token, the fold and unfold motion at the measured speeds, and the fold ribbon's hover capsule.
+- **The minimap:** each MARK section has a bold title; resting on a landmark shows its name, a click scrolls there, and a
+  drag moves the text by the pointer's travel.
+- **Inline issues:** tinted bands from the line-number column, the message right-aligned with its icon, straight warning
+  and dotted error underlines, and change bars. Issues follow your edits and clear when the file reloads from disk.
+- **Editor tabs:** capsule tabs in a recessed track with × and pin buttons and a tooltip; the tab bar appears from the
+  second tab. ⌘T adds a Start Page tab with a focused Open Quickly field and Recent Files (owner decision 16). An emptied
+  pane shows the Start Page.
+- **The jump bar:** every segment opens its menu. The document items (⌃6) have a filter field, kind tiles, flagged MARK
+  titles, TODO rows and names with their argument labels. Related Items (⌃1) lists Recent Files, Locally Modified Files,
+  Counterparts and the rest, and the assistant has a Counterparts mode menu.
+- **Edited files:** the window title ends in "— Edited", and the navigator's "M" appears as soon as you edit.
+- **The find bar:** Find/Replace, the count inside the field, Insert Pattern, Match Case and the match style, with a
+  Replace row (⌥⌘F), at the measured slide speeds.
+- **Completion:** the measured list, kind tiles and a detail pane with the declaration and summary; the list stays
+  inside the editor; typing a type name and "(" shows its initializers' parameters.
+- **Quick Help:** titles with argument labels, Relationships for types, the measured size, scrolling past it, and module
+  help in the Quick Help inspector. It stays inside the editor.
+- **Open Quickly:** results from the SDK, exact names first, a file and its same-named symbol in one row, and
+  Objective-C SDK classes open their header.
+- **Window size and motion:** the workspace window narrows to 410 pt on both IDEs; live resizes do less work per frame;
+  scrolling's momentum is drawn on every screen refresh on macOS; tooltips show in windows that aren't in front.
+- **UI fidelity:** council round 13 scored the IDEs 8.1, 8.5 and 8.4 against Xcode 27.1 (mean 8.33; round 12: 8.60),
+  on a capture taken before two fix rounds. The Gemini judge moved to a new model this round, so its score isn't directly
+  comparable; the other two judges' mean was 8.30 (round 12: 8.45). The fix rounds addressed the findings below; they were
+  checked by tests and screenshots, not scored again.
+
+### Fixed
+
+- Clicks in the editor no longer open a jump-bar menu, which also broke ⌥-click Quick Help and ⌃⇧-click.
+- ⌥⌘F opens Find and Replace.
+- Rename finds every occurrence of a method.
+- The completion list is no longer cut off at the window's bottom.
+- The navigator no longer comes back narrow after ⌘0, and Run and Stop stay in the toolbar.
+- The false "Cannot find … in scope" error no longer survives a successful build.
+- On macOS, two panes on one file share one undo history.
+- The Linux Edit menu names the step to undo ("Undo Typing").
+- The toolbar's issue counts refresh when a build ends, and inline issues stay cleared after a file changes on disk.
+- The line under the pinned scope headers is no longer drawn cut in half, and the current-line highlight follows the
+  caret after edits above it.
+- The status bar follows the focused editor, and insertion points keep their columns when moved up and down.
+- The jump-bar menus draw their kind tiles and glyphs on macOS 27.
+
+### Known limitations
+
+- Device Hub's live picture of a Mac simulator is view-only; touches and keys go to the simulator viewer.
+- On Linux, View ▸ Hide Toolbar and Hide Others aren't available, and the document-items filter is a popover.
+- The macOS » menu lists each toolbar item once, where Xcode lists some halves separately.
+- Physical devices are listed only, and signing and distribution are partial (on Linux, not there yet).
+- Simulators are slower than Apple's on a Mac, and parts are missing: see [docs/SIMULATOR.md](docs/SIMULATOR.md).
+
 ## [1.0.0-beta.5] - 2026-11-24
 
 Beta 5 is about motion, popovers and window layout: panels slide as Xcode's do, choosers and Quick Help are popovers,

@@ -488,6 +488,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         if LayoutProbe.startIfRequested() { return }
         // YCODE_MOTION_PROBE: time the inspector's slide, write it, quit.
         if MotionProbe.startIfRequested() { return }
+        // P-197: Ycode's tooltips in every window, before any workspace opens.
+        ToolTipPresenter.shared.install(on: nil)
         YcodeDocumentController.showWelcome = { [weak self] in self?.showWelcomeWindow(nil) }
         if case .open(let all) = LaunchAction.decide(arguments: Array(CommandLine.arguments.dropFirst()), openDocumentCount: 0) {
             // Gauge traces open in a profiler window (specs/ide/profiler.md §6).

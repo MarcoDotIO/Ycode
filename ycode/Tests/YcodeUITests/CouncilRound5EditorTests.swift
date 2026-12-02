@@ -26,7 +26,21 @@ import YcodeBuild
 
     func layout(_ wc: WorkspaceWindowController) {
         wc.window?.contentView?.layoutSubtreeIfNeeded()
-        for e in wc.editorArea.allEditors { e.view.layoutSubtreeIfNeeded() }
+        for e in wc.editorArea.allEditors {
+            Self.pinLegacyScroller(e)
+            e.view.layoutSubtreeIfNeeded()
+        }
+    }
+
+    /// The council measured with the legacy scroll bar's lane at the
+    /// editor's edge (`editor-area.md` §C.5, E.6, G.2). The editor follows
+    /// the system's scroller style, which turns to overlay scroll bars on a
+    /// Mac with no mouse attached and so moves the minimap 11 points right
+    /// (82 columns instead of 80): the tests pin the measured style.
+    static func pinLegacyScroller(_ e: SourceEditorController) {
+        guard e.scrollView.scrollerStyle != .legacy else { return }
+        e.scrollView.scrollerStyle = .legacy
+        e.updateEditorInsets()
     }
 
     /// The columns a pane's text container holds.

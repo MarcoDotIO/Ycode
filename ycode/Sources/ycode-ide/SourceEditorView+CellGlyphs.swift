@@ -72,7 +72,7 @@ extension SourceEditorPainter {
                     cx += layout.width(of: ch)
                     continue
                 }
-                if !chunk.isEmpty { pending.append(EditorRun(chunk, role: r.role)); chunk = "" }
+                if !chunk.isEmpty { pending.append(EditorRun(chunk, role: r.role, bold: r.bold)); chunk = "" }
                 if let v = ch.unicodeScalars.first?.value, EditorTextGeometry.isSolidBlock(v),
                    let s = EditorTextGeometry.blockShape(v, x: Double(cx), width: Double(cell), top: Double(rowTop) + ink.top, height: ink.height) {
                     // Text before the block first, then the shape.
@@ -94,7 +94,7 @@ extension SourceEditorPainter {
                     continue
                 }
                 flush(&ctx)
-                let glyph = ctx.resolve(text([EditorRun(String(ch), role: r.role)]).font(f))
+                let glyph = ctx.resolve(text([EditorRun(String(ch), role: r.role, bold: r.bold)]).font(f))
                 let measured = glyph.measure(in: CGSize(width: CGFloat.infinity, height: .infinity))
                 let w = measured.width
                 // The shades are drawn as the patterns' strength over the cell.
@@ -122,7 +122,7 @@ extension SourceEditorPainter {
                 }
                 cx += cell
             }
-            if !chunk.isEmpty { pending.append(EditorRun(chunk, role: r.role)) }
+            if !chunk.isEmpty { pending.append(EditorRun(chunk, role: r.role, bold: r.bold)) }
         }
         flush(&ctx)
     }

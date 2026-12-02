@@ -21,7 +21,7 @@ import Testing
         m.selection = ids.last
         m.open(file)
         #expect(m.projectSelection == ids.last)
-        for c in [ShellCommand.showSourceControlNavigator, .showSymbolNavigator, .showFindNavigator, .showIssueNavigator] {
+        for c in [ShellCommand.showSourceControlNavigator, .showBookmarkNavigator, .showFindNavigator, .showIssueNavigator] {
             m.perform(c)
             #expect(m.isNavigatorShown && m.navigator != .project)
         }

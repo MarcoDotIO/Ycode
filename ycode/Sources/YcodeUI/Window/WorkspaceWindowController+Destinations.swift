@@ -323,6 +323,14 @@ final class DestinationPopUpButton: NSPopUpButton, NSMenuDelegate {
         needsLayout = true
     }
 
+    /// Tests click it through `NSWindow.sendEvent` in an app that is never
+    /// active; AppKit then passes the click only to a view that takes the
+    /// first mouse (as `SourceTextView.takesFirstMouseForTesting`).
+    nonisolated(unsafe) static var takesFirstMouseForTesting = false
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        Self.takesFirstMouseForTesting || super.acceptsFirstMouse(for: event)
+    }
+
     /// The destination chooser popover (`popovers.md` §2.1, P-113) opens on
     /// mouse-down, not the pop-up's menu.
     override func mouseDown(with event: NSEvent) {

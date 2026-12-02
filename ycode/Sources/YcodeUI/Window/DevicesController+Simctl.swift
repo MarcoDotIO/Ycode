@@ -10,9 +10,11 @@ import YcodeIDECore
 /// Restart and Erase All Content and Settings… (a shut-down device, behind
 /// the hub's confirmation) from the status view, the row's context menu and
 /// More Actions. Their screens show in the simulator viewer, so while one
-/// runs the canvas draws its picture with a glass capsule naming it, its
-/// state and Show in Viewer; Screenshot acts through simctl and the other
-/// controls say the viewer has them. The 2-second poll follows their state.
+/// runs the canvas draws its frame with a view-only live picture of its
+/// screen (DevicesController+LivePicture.swift, §I.19) and a glass capsule
+/// naming it, its state and Show in Viewer; Screenshot acts through simctl
+/// and the other controls say the viewer has them. The 2-second poll
+/// follows their state.
 /// The UI names no Apple product: "simulator viewer" is Ycode's own term.
 extension DevicesController {
     /// A simulator from simctl's list that the hub operates: not a physical
@@ -38,13 +40,14 @@ extension DevicesController {
         }
     }
 
-    /// The canvas for a Mac simulator: the running one's capsule, or the
-    /// stopped one's Start.
+    /// The canvas for a Mac simulator: the running one's live picture and
+    /// capsule, or the stopped one's Start.
     func showSimctlCanvas(_ r: DeviceRow, spec: DeviceFrameSpec, os: String) {
         if r.state == "Booted" {
             canvas.unavailableControlsReason = Self.simctlRunningReason
             canvas.availableControls = [.screenshot]
-            canvas.showElsewhere(spec: spec, title: r.name, detail: Self.simctlStateText(r.state), action: Self.showInViewerTitle)
+            canvas.showElsewhere(spec: spec, title: r.name, detail: simctlRunningText(r), action: Self.showInViewerTitle)
+            canvas.setElsewherePicture(livePicture.picture(for: r.identifier))
         } else {
             canvas.unavailableControlsReason = Self.simctlStoppedReason
             canvas.availableControls = []
@@ -145,6 +148,8 @@ extension DevicesController {
     func setSimctlState(_ id: String, _ state: String) {
         guard let i = simulators.firstIndex(where: { $0.identifier == id && !$0.isYcodeRemote }), simulators[i].state != state else { return }
         simulators[i].state = state
+        // Its screens are asked again (§I.19 rule 3); a device that left Booted stops polling.
+        livePicture.deviceStateChanged(id)
         rebuildModel()
         reloadSidebar()
         if selected?.identifier == id {
@@ -225,8 +230,10 @@ extension DevicesController {
     // MARK: State
 
     /// Every 2 seconds while the hub shows: simctl's states, read off the
-    /// main actor (one read at a time).
+    /// main actor (one read at a time), and the live picture's conditions
+    /// (the app's inactive limit, whether pictures still arrive).
     func pollSimctl() {
+        updateLivePicture()
         guard let control = simctlControl, !simctlPolling else { return }
         simctlPolling = true
         Task { [weak self] in
